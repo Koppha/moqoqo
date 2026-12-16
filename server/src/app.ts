@@ -34,6 +34,26 @@ import { createSurveillanceSweeper } from './services/surveillance'
 import { aiRiskRoutes } from './routes/aiRisk'
 import { simSwapRoutes } from './routes/simSwap'
 import { createCatalogueSync } from './ecosure/sync'
+import { createLapseSweeper } from './ecosure/lapse'
+import { createStoreSync } from './services/storeSync'
+import { HttpEtlSocieties, type EtlSocietiesApi } from './gateways/etlSocieties'
+import { EcoCashOpenApi } from './gateways/ecocashOpenApi'
+import { OpenApiLedger } from './ecocash/openApiLedger'
+import { createEcoCashReconciler } from './ecocash/settle'
+import { ecocashHookRoutes } from './routes/ecocashHooks'
+import { configureEcoCashPins } from './services/pins'
+import { MockLender, type LenderGateway } from './gateways/lender'
+import { createMicroLoanSweeper } from './services/microLoans'
+import { loanRoutes } from './routes/loans'
+import { rewardRoutes } from './routes/rewards'
+import { advertRoutes } from './routes/adverts'
+import { marketRoutes } from './routes/marketplace'
+import { createMarketSweeper } from './services/marketplace'
+import { createLoyaltySweeper } from './services/loyalty'
+import { AppStoreStats, GooglePlayStats, type StoreSource } from './gateways/stores'
+import { appAnalyticsRoutes } from './routes/appAnalytics'
+import { staffRoutes } from './routes/staff'
+import { claimChecksIdle } from './ecosure/claimCheck'
 import { HttpEcosurePackages, type EcosurePackageSource } from './gateways/ecosurePackages'
 import { securityRoutes } from './routes/security'
 import { protect } from './lib/protect'
@@ -73,6 +93,12 @@ export interface BuiltApp {
   /** Society loan reminders and expiry, hourly once started. */
   loanSweeper: ReturnType<typeof createLoanSweeper>
   ecosureSync: ReturnType<typeof createCatalogueSync>
+  lapseSweeper: ReturnType<typeof createLapseSweeper>
+  storeSync: ReturnType<typeof createStoreSync>
+  ecocashReconciler: ReturnType<typeof createEcoCashReconciler>
+  microLoanSweeper: ReturnType<typeof createMicroLoanSweeper>
+  loyaltySweeper: ReturnType<typeof createLoyaltySweeper>
+  marketSweeper: ReturnType<typeof createMarketSweeper>
   /** Transaction surveillance (AML scenarios) every 15 minutes once started. */
   surveillance: ReturnType<typeof createSurveillanceSweeper>
   /** Reads Expo push receipts every few minutes once started. */
@@ -92,6 +118,14 @@ export interface AppDeps {
   services?: EcoCashServices
   homeAffairs?: HomeAffairs
   simSwap?: SimSwapSource
+  /** The micro loans lending partner (tests pass a fake). Default: the stand-in lender. */
+  lender?: LenderGateway
+  /** The EcoCash Open API's HTTP calls (tests pass a fake). */
+  ecocashFetch?: typeof fetch
+  /** ETL's Mekhatlo societies system (tests pass a fake). Default: ETL_SOCIETIES_URL when set, else societies stay local. */
+  etlSocieties?: EtlSocietiesApi | null
+  /** App store download sources (tests pass fakes). Default: the stores whose keys are set. */
+  stores?: StoreSource[]
   /** EcoSure's package list (tests pass a fake). Default: ECOSURE_PACKAGES_URL when set, else none. */
   ecosurePackages?: EcosurePackageSource | null
   numberVerify?: NumberVerify
@@ -107,7 +141,7 @@ export async function buildApp(opts: { config: Config; db: Db; logger?: boolean 
   const { config, db } = opts
   // Encryption at rest for sensitive fields (DFS guidelines 3.2.6g); a malformed key stops the start.
   configureVault(config.dataKeys)
-  // TLS 1.2+ when the server terminates it itself (DFS guidelines 3.2.4a–b); usually the proxy does.
+  // TLS 1.2+ when the server terminates it itself (DFS guidelines 3.2.4aâ€“b); usually the proxy does.
   const https = config.tlsCertFile && config.tlsKeyFile
     ? { https: { cert: readFileSync(config.tlsCertFile), key: readFileSync(config.tlsKeyFile), minVersion: 'TLSv1.2' as const } }
     : {}
@@ -129,12 +163,22 @@ export async function buildApp(opts: { config: Config; db: Db; logger?: boolean 
   })
 
   const hub = new Hub()
+  // The live EcoCash wallet, when ECOCASH_WALLET_URL is set: every call is logged (without secrets) in ecocash_calls.
+  const ecocash = config.ecocash
+    ? new EcoCashOpenApi(config.ecocash, opts.ecocashFetch ?? fetch, (e) => {
+        void db.query('INSERT INTO ecocash_calls (op, request_id, request, http_status, response, ms) VALUES ($1, $2, $3, $4, $5, $6)', [
+          e.op, e.requestId || null, JSON.stringify(e.request), e.httpStatus, JSON.stringify(e.response ?? null), e.ms,
+        ]).catch(() => {})
+      })
+    : null
   const push = createExpoPush({ db, log: app.log, accessToken: config.expoAccessToken, fetch: opts.pushFetch })
   const ctx = createCtx({
     db,
     config,
     hub,
-    ledger: opts.ledger ?? new MockLedger(),
+    ledger: opts.ledger ?? (ecocash && config.ecocash
+      ? new OpenApiLedger(ecocash, db, { allowMoney: config.ecocash.allowMoney, merchantPay: config.ecocash.merchantPay, pendingWaitMs: config.ecocash.pendingWaitMs })
+      : new MockLedger()),
     cards: opts.cards ?? new MockCardGateway(),
     banks: opts.banks ?? new MockBanks(),
     remit: opts.remit ?? new MockRemit(),
@@ -143,6 +187,7 @@ export async function buildApp(opts: { config: Config; db: Db; logger?: boolean 
     homeAffairs: opts.homeAffairs ?? new MockHomeAffairs(),
     simSwap: opts.simSwap ?? (config.econetSimSwap ? new EconetSimSwap(config.econetSimSwap) : new MockSimSwap()),
     numberVerify: opts.numberVerify ?? new MockNumberVerify(),
+    etlSocieties: opts.etlSocieties !== undefined ? opts.etlSocieties : config.etlSocieties ? new HttpEtlSocieties(config.etlSocieties) : null,
     log: app.log,
     notifier: createNotifier({ db, hub, log: app.log, pushEnabled: config.pushEnabled, push, sms: opts.sms ?? new MockSms(), email: opts.email ?? new MockEmail() }),
   })
@@ -156,6 +201,35 @@ export async function buildApp(opts: { config: Config; db: Db; logger?: boolean 
   const stopOrderSweeper = createStopOrderSweeper(ctx)
   const splitSweeper = createSplitSweeper(ctx)
   const loanSweeper = createLoanSweeper(ctx)
+  const lapseSweeper = createLapseSweeper(ctx)
+  const ecocashReconciler = createEcoCashReconciler(ctx, ecocash)
+  const lender = opts.lender ?? new MockLender()
+  const microLoanSweeper = createMicroLoanSweeper(ctx, lender)
+  const loyaltySweeper = createLoyaltySweeper(ctx)
+  const marketSweeper = createMarketSweeper(ctx)
+  // Wallet PINs are EcoCash's own when it's connected: checked with EcoCash (balance enquiry), not a local hash.
+  configureEcoCashPins(ecocash && config.ecocash?.verifyPins
+    ? async (user, pin) => {
+        if (!user.msisdn) return 'wrong'
+        const r = await ecocash.balance(user.msisdn, pin).catch(() => {
+          throw new AppError('UNKNOWN', 'EcoCash isnâ€™t answering right now. Try again in a moment')
+        })
+        if (r.outcome === 'success') {
+          // Not awaited: the PIN is often checked inside a payment's transaction, which holds this row.
+          if (r.balanceCents !== null) void db.query('UPDATE users SET balance_cents = $2 WHERE id = $1', [user.id, r.balanceCents]).catch(() => {})
+          return 'ok'
+        }
+        if (/\bpin\b|password|credential/i.test(r.message)) return 'wrong'
+        throw new AppError('UNKNOWN', `EcoCash couldnâ€™t check the PIN${r.message ? `: ${r.message}` : ''}`)
+      }
+    : null)
+  const storeSync = createStoreSync(
+    ctx,
+    opts.stores ?? [
+      ...(config.googlePlay ? [new GooglePlayStats(config.googlePlay)] : []),
+      ...(config.appStore ? [new AppStoreStats(config.appStore)] : []),
+    ],
+  )
   const ecosureSync = createCatalogueSync(
     ctx,
     opts.ecosurePackages !== undefined ? opts.ecosurePackages : config.ecosurePackages ? new HttpEcosurePackages(config.ecosurePackages) : null,
@@ -277,6 +351,13 @@ export async function buildApp(opts: { config: Config; db: Db; logger?: boolean 
   await aiRiskRoutes(app, ctx)
   await simSwapRoutes(app, ctx)
   await securityRoutes(app, ctx)
+  await appAnalyticsRoutes(app, ctx, storeSync)
+  await ecocashHookRoutes(app, ctx, ecocash)
+  await loanRoutes(app, ctx, lender)
+  await rewardRoutes(app, ctx)
+  await advertRoutes(app, ctx)
+  await marketRoutes(app, ctx)
+  await staffRoutes(app, ctx)
 
   app.addHook('onClose', async () => {
     configWatcher.stop()
@@ -287,6 +368,13 @@ export async function buildApp(opts: { config: Config; db: Db; logger?: boolean 
     push.stop()
     loanSweeper.stop()
     ecosureSync.stop()
+    lapseSweeper.stop()
+    ecocashReconciler.stop()
+    microLoanSweeper.stop()
+    loyaltySweeper.stop()
+    marketSweeper.stop()
+    storeSync.stop()
+    await claimChecksIdle()
     surveillance.stop()
     apiMetrics.stop()
     await apiMetrics.flush()
@@ -294,5 +382,5 @@ export async function buildApp(opts: { config: Config; db: Db; logger?: boolean 
     await ctx.notifier.idle()
   })
 
-  return { app, ctx, configWatcher, intentSweeper, atmSweeper, stopOrderSweeper, splitSweeper, loanSweeper, ecosureSync, surveillance, push, apiMetrics }
+  return { app, ctx, configWatcher, intentSweeper, atmSweeper, stopOrderSweeper, splitSweeper, loanSweeper, ecosureSync, lapseSweeper, storeSync, ecocashReconciler, microLoanSweeper, loyaltySweeper, marketSweeper, surveillance, push, apiMetrics }
 }

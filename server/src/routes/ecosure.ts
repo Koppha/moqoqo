@@ -1,14 +1,17 @@
 // EcoSure mini app (/v1/ecosure) and its back office (/admin/v1/ecosure). Contract: shared/api.ts "EcoSure".
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import { z } from 'zod'
-import type { AdminEsCatalogue, EsClaimStatus, EsContent, EsPolicy, Page } from '../../../shared/api'
+import type { AdminEsCatalogue, EcoSureAnalytics, EsClaimStatus, EsContent, EsPolicy, Page } from '../../../shared/api'
 import type { Ctx } from '../context'
 import { AppError, notFound } from '../errors'
 import { authAdmin, authUser, parse, zAmount, zId, zPage, zPin } from '../http'
 import { todayMaseru } from '../ecosure/account'
 import { adminProducts, catalogue, ecosureContent } from '../ecosure/catalogue'
 import { lastSync, type createCatalogueSync } from '../ecosure/sync'
-import { adminClaims, claimDocumentUploadId, decideClaim, myClaims, submitClaim, type AdminClaim } from '../ecosure/claims'
+import { getModel } from '../services/ai'
+import { adminClaim, adminClaims, claimDocumentUploadId, decideClaim, myClaims, submitClaim, type AdminClaim } from '../ecosure/claims'
+import { runClaimCheck } from '../ecosure/claimCheck'
+import { ecosureAnalytics } from '../ecosure/analytics'
 import {
   addMember,
   buy,
@@ -189,6 +192,12 @@ export async function ecosureAdminRoutes(app: FastifyInstance, ctx: Ctx, sync: R
   const zLocalized = z.object({ en: z.string().trim().min(1).max(2000), st: z.string().trim().max(2000) })
   const catalogueNow = async (): Promise<AdminEsCatalogue> => ({ products: await adminProducts(ctx.db), content: await ecosureContent(ctx.db), sync: await lastSync(ctx.db) })
 
+  // EcoSure's numbers (Portal › EcoSure › Overview), for EcoSure staff too.
+  app.get(`${A}/analytics`, auth, async (req): Promise<EcoSureAnalytics> => {
+    const { days } = parse(z.object({ days: z.coerce.number().int().min(1).max(365).default(30) }), req.query)
+    return ecosureAnalytics(ctx.db, days)
+  })
+
   // Catalogue: prices and cover terms come from EcoSure's package list; staff set the words around them.
   app.get(`${A}/catalogue`, auth, catalogueNow)
 
@@ -261,6 +270,16 @@ export async function ecosureAdminRoutes(app: FastifyInstance, ctx: Ctx, sync: R
       req.query,
     )
     return adminClaims(ctx.db, (query.status || null) as EsClaimStatus | null, query.page, query.pageSize)
+  })
+
+  // The claims checker again (after new documents, or if it failed). Staff see the result on the claim.
+  app.post(`${A}/claims/:id/check`, auth, async (req): Promise<AdminClaim> => {
+    const { id } = parse(z.object({ id: zId }), req.params)
+    await adminClaim(ctx.db, id) // 404 for an unknown claim
+    const check = await runClaimCheck(ctx, id).catch(() => null)
+    if (check === null && (await getModel(ctx.db, 'claim_check')).mode === 'off') throw new AppError('FORBIDDEN', 'The claims checker is switched off in AI governance')
+    await audit(ctx.db, req.admin, 'ecosure.claim.check', `claim:${id}`)
+    return adminClaim(ctx.db, id)
   })
 
   app.get(`${A}/claims/:id/documents/:index`, auth, async (req, reply) => {

@@ -1,4 +1,5 @@
 // Friends, message requests, SMS invites and group invites. Contract: shared/api.ts "friends, invites, groups".
+import { referFromInvite } from './referrals'
 import { assertCanReach } from './blocks'
 import {
   GROUP_MAX_MEMBERS,
@@ -184,6 +185,8 @@ export async function claimInvites(ctx: Ctx, user: UserRow): Promise<void> {
       [user.msisdn, user.id],
     )
     for (const i of invites) {
+      // Share & earn: the first person who invited them brought them (rewards in services/referrals.ts).
+      await referFromInvite(q, out, (input) => ctx.ledger.transfer(q, input), i.inviter_id, user)
       if ((await relationOf(q, i.inviter_id, user.id)) !== 'none') continue
       await q.query('INSERT INTO friend_requests (id, from_user_id, to_user_id) VALUES ($1, $2, $3)', [newId(), i.inviter_id, user.id])
       const inviter = (await getUsers(q, [i.inviter_id])).get(i.inviter_id)

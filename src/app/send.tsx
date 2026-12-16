@@ -72,7 +72,7 @@ export default function Send() {
             <Card style={{ paddingVertical: 4 }}>
               {services.map((sv, i) => (
                 <ListRow key={sv.id} last={i === services.length - 1} onPress={() => router.push({ pathname: '/service/[id]', params: { id: sv.id } })}
-                  left={<Avatar name={L(sv.name)} icon={serviceIcon(sv)} color={sv.color} size={40} />} title={L(sv.name)} subtitle={L(sv.description)}
+                  left={<Avatar name={L(sv.name)} icon={serviceIcon(sv)} color={sv.color} size={40} photo={sv.image} />} title={L(sv.name)} subtitle={L(sv.description)}
                   right={<Icon name="chevron-forward" size={18} color={colors.muted} />} />
               ))}
             </Card>

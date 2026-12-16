@@ -1,6 +1,8 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import type {
-  AdminEsCatalogue, AdminEsProduct, EsClaimStatus, EsContent, EsOption, EsPolicy, EsPolicyStatus, EsRelationship, LocalizedText,
+  AdminEsCatalogue,
+  EsClaimCheck,
+  EsClaimFinding, AdminEsProduct, EsClaimStatus, EsContent, EsOption, EsPolicy, EsPolicyStatus, EsRelationship, LocalizedText,
 } from '../../../shared/api'
 import { api, errorMessage, type AdminEsClaim, type AdminEsQuote, type EsQuoteStatus } from '../api'
 import { Dialog } from '../components/Dialog'
@@ -10,6 +12,8 @@ import { Button, Card, Field, ListState, PageHeader, Pagination, ReadOnlyNotice,
 import { formatMoney, formatMsisdn, parseAmount } from '../format'
 import { formatMaseru } from '../time'
 import { useAsync, useDebounced } from '../useAsync'
+import { BarChart, PeriodChip } from '../components/charts'
+import { Kpi } from './Performance'
 
 // ---------- labels ----------
 
@@ -115,11 +119,12 @@ function DocumentList({ documents, open }: { documents: { label: string; fileNam
 
 // ---------- page ----------
 
-type Tab = 'claims' | 'quotes' | 'policies' | 'catalogue'
+type Tab = 'overview' | 'claims' | 'quotes' | 'policies' | 'catalogue'
 const TABS: { id: Tab; label: string }[] = [
   { id: 'claims', label: 'Claims' },
   { id: 'quotes', label: 'Quotes' },
   { id: 'policies', label: 'Policies' },
+  { id: 'overview', label: 'Overview' },
   { id: 'catalogue', label: 'Catalogue' },
 ]
 
@@ -160,6 +165,7 @@ export function EcoSurePage() {
         ))}
       </div>
       <div role="tabpanel" id={`es-panel-${tab}`} aria-labelledby={`es-tab-${tab}`}>
+        {tab === 'overview' && <OverviewTab />}
         {tab === 'claims' && <ClaimsTab />}
         {tab === 'quotes' && <QuotesTab />}
         {tab === 'policies' && <PoliciesTab />}
@@ -224,6 +230,7 @@ function ClaimsTab() {
                     <th scope="col">Deceased</th>
                     <th scope="col">Policy holder</th>
                     <th scope="col">Status</th>
+                    <th scope="col">Check</th>
                     <th scope="col">Submitted</th>
                     <th scope="col">Updated</th>
                   </tr>
@@ -248,6 +255,7 @@ function ClaimsTab() {
                       <td>
                         <Chip map={CLAIM_STATUS} status={c.status} />
                       </td>
+                      <td>{c.check ? <CheckChip check={c.check} /> : <span className="muted">—</span>}</td>
                       <td className="nowrap">{formatMaseru(c.createdAt)}</td>
                       <td className="nowrap">{formatMaseru(c.updatedAt)}</td>
                     </tr>
@@ -276,7 +284,7 @@ function ClaimPanel({ claim, onClose, onChanged }: { claim: AdminEsClaim; onClos
     setBusy(action)
     try {
       const c = await api.ecosure.decide(claim.id, { action })
-      onChanged({ ...c, holder: claim.holder })
+      onChanged({ ...c, holder: claim.holder, check: claim.check })
       toast.success(done)
     } catch (e) {
       toast.error(`Couldn't update ${claim.reference}: ${errorMessage(e)}`)
@@ -368,6 +376,8 @@ function ClaimPanel({ claim, onClose, onChanged }: { claim: AdminEsClaim; onClos
         ))}
       </ol>
 
+      <ClaimCheckSection claim={claim} onChanged={onChanged} />
+
       <h3 className="panel-subtitle">Documents</h3>
       <DocumentList documents={claim.documents} open={(i) => api.ecosure.claimDocument(claim.id, i)} />
 
@@ -376,6 +386,92 @@ function ClaimPanel({ claim, onClose, onChanged }: { claim: AdminEsClaim; onClos
         <ReasonDialog claim={claim} action={dialog} onClose={() => setDialog(null)} onDone={onChanged} />
       )}
     </Dialog>
+  )
+}
+
+// ---------- automatic claim check ----------
+
+const CHECK_OUTCOME: Record<NonNullable<EsClaimCheck['outcome']>, { label: string; chip: string }> = {
+  clear: { label: 'Nothing found', chip: 'chip-ok' },
+  review: { label: 'Review', chip: 'chip-warn' },
+  concern: { label: 'Concern', chip: 'chip-suspended' },
+}
+
+function CheckChip({ check }: { check: EsClaimCheck }) {
+  if (check.status === 'running') return <span className="chip chip-neutral">Checking…</span>
+  if (check.status === 'failed' || !check.outcome) return <span className="chip chip-neutral">Not checked</span>
+  return <Chip map={CHECK_OUTCOME} status={check.outcome} />
+}
+
+const FINDING_ICON: Record<EsClaimFinding['level'], { label: string; className: string }> = {
+  alert: { label: 'Concern', className: 'finding finding-alert' },
+  warn: { label: 'Check', className: 'finding finding-warn' },
+  info: { label: 'Note', className: 'finding finding-info' },
+}
+
+/** What the claims checker found: shown to help staff, never a decision. */
+function ClaimCheckSection({ claim, onChanged }: { claim: AdminEsClaim; onChanged: (c: AdminEsClaim) => void }) {
+  const toast = useToast()
+  const [busy, setBusy] = useState(false)
+  const check = claim.check
+  const recheck = async () => {
+    setBusy(true)
+    try {
+      onChanged(await api.ecosure.recheck(claim.id))
+      toast.success(`${claim.reference} checked again.`)
+    } catch (e) {
+      toast.error(`Couldn't check ${claim.reference}: ${errorMessage(e)}`)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <h3 className="panel-subtitle">Automatic check</h3>
+      {!check ? (
+        <p className="muted small">Not checked. The claims checker may be off or in shadow mode in AI governance.</p>
+      ) : (
+        <>
+          <p>
+            <CheckChip check={check} /> <span className="muted small">{formatMaseru(check.checkedAt)}</span>
+          </p>
+          {check.error && <p className="form-error">{check.error}</p>}
+          {check.status === 'done' && check.findings.length === 0 && (
+            <p className="muted small">The documents match the policy and no fraud signals were found. Still look at the documents before verifying.</p>
+          )}
+          {check.findings.length > 0 && (
+            <ul className="plain-list">
+              {check.findings.map((f, i) => (
+                <li key={i} className={FINDING_ICON[f.level].className}>
+                  <strong>{FINDING_ICON[f.level].label}:</strong> {f.text}
+                </li>
+              ))}
+            </ul>
+          )}
+          {check.documents.length > 0 && (
+            <details>
+              <summary className="small">What was read from the documents</summary>
+              <ul className="plain-list small">
+                {check.documents.map((d) => (
+                  <li key={d.label}>
+                    <strong>{d.label}</strong>
+                    {d.readable ? '' : ' · not readable'}
+                    {[d.name, d.idNumber && `ID ${d.idNumber}`, d.dateOfBirth && `born ${formatDay(d.dateOfBirth)}`, d.dateOfDeath && `died ${formatDay(d.dateOfDeath)}`, d.certificateNumber && `no. ${d.certificateNumber}`]
+                      .filter(Boolean)
+                      .map((x) => ` · ${x}`)
+                      .join('')}
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
+          <p className="muted small">Written automatically by the claims checker (AI). It can misread documents and can’t tell if one is genuine: you decide.</p>
+        </>
+      )}
+      <WriteButton size="sm" busy={busy} onClick={recheck}>
+        Check again
+      </WriteButton>
+    </>
   )
 }
 
@@ -394,7 +490,7 @@ function ApproveDialog({ claim, onClose, onDone }: { claim: AdminEsClaim; onClos
     setServerError(null)
     try {
       const c = await api.ecosure.decide(claim.id, { action: 'approve', payout })
-      onDone({ ...c, holder: claim.holder })
+      onDone({ ...c, holder: claim.holder, check: claim.check })
       toast.success(`${claim.reference} approved. ${formatMoney(payout)} paid to ${claim.holder.name}.`)
       onClose()
     } catch (err) {
@@ -457,7 +553,7 @@ function ReasonDialog({
     setServerError(null)
     try {
       const c = await api.ecosure.decide(claim.id, { action, reason: text })
-      onDone({ ...c, holder: claim.holder })
+      onDone({ ...c, holder: claim.holder, check: claim.check })
       toast.success(reject ? `${claim.reference} rejected.` : `Asked ${claim.holder.name} for more information.`)
       onClose()
     } catch (err) {
@@ -1067,5 +1163,106 @@ function ContentCard({ content, onSaved }: { content: EsContent; onSaved: (c: Ad
         </div>
       </form>
     </Card>
+  )
+}
+
+// ---------- overview ----------
+
+const STAGE_LABEL = { due_soon: 'Before the due date', grace: 'Grace period started', last_call: 'Last reminder', lapsed: 'Cover lapsed' } as const
+
+function periodDays(days: number): string[] {
+  const today = new Date(Date.now() + 2 * 3600_000)
+  return Array.from({ length: days }, (_, i) => new Date(today.getTime() - (days - 1 - i) * 86_400_000).toISOString().slice(0, 10))
+}
+
+function OverviewTab() {
+  const [days, setDays] = useState(30)
+  const a = useAsync(() => api.ecosure.analytics(days), [days])
+  const dayList = periodDays(days)
+  const pctText = (n: number | null) => (n === null ? '–' : `${Math.round(n * 100)}%`)
+  return (
+    <>
+      <div className="tab-toolbar">
+        <PeriodChip id="period-ecosure" days={dayList} value={days} onChange={setDays} />
+      </div>
+      <ListState loading={a.loading && !a.data} error={a.error} data={a.data} onRetry={a.reload} isEmpty={() => false} emptyTitle="">
+        {(d) => {
+          const byDay = new Map(d.premiums.perDay.map((x) => [x.day, x.amount]))
+          return (
+            <>
+              <Card title="Policies" icon="shield" tone="purple">
+                <div className="kpi-grid">
+                  <div className="kpi"><div className="stat-label">Active</div><div className="stat-value">{d.policies.active.toLocaleString('en')}</div></div>
+                  <div className="kpi"><div className="stat-label">In grace period</div><div className="stat-value">{d.policies.grace.toLocaleString('en')}</div></div>
+                  <div className="kpi"><div className="stat-label">Lapsed</div><div className="stat-value">{d.policies.lapsed.toLocaleString('en')}</div></div>
+                  <Kpi label="Sold" pair={d.policies.sold} />
+                  <div className="kpi"><div className="stat-label">Paid by a sponsor</div><div className="stat-value">{d.policies.sponsored.toLocaleString('en')}</div></div>
+                </div>
+                {d.policies.byPackage.length > 0 && (
+                  <table className="table">
+                    <thead><tr><th scope="col">Package (in force)</th><th scope="col" className="num">Family</th><th scope="col" className="num">Single</th></tr></thead>
+                    <tbody>
+                      {d.policies.byPackage.map((p) => (
+                        <tr key={p.name}><td>{p.name}</td><td className="num">{p.family}</td><td className="num">{p.single}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </Card>
+
+              <Card title="Premiums" icon="coin" tone="blue">
+                <div className="kpi-grid">
+                  <Kpi label="Collected" pair={d.premiums.collected} format={formatMoney} />
+                  <Kpi label="Payments" pair={d.premiums.payments} />
+                </div>
+                <BarChart days={dayList} values={dayList.map((x) => byDay.get(x) ?? 0)} color="teal" label="Premiums collected per day" format={formatMoney} whole={false} />
+              </Card>
+
+              <Card title="Claims" icon="file" tone="purple">
+                <div className="kpi-grid">
+                  <Kpi label="Submitted" pair={d.claims.submitted} />
+                  <div className="kpi"><div className="stat-label">Open now</div><div className="stat-value">{d.claims.open}</div></div>
+                  <Kpi label="Approved" pair={d.claims.approved} />
+                  <Kpi label="Rejected" pair={d.claims.rejected} />
+                  <Kpi label="Paid out" pair={d.claims.paidOut} format={formatMoney} />
+                  <div className="kpi"><div className="stat-label">Days to a decision</div><div className="stat-value">{d.claims.avgDaysToDecision ?? '–'}</div><div className="kpi-foot muted">Average</div></div>
+                </div>
+                <p className="small">
+                  Automatic checks of claims submitted in the period: <span className="chip chip-ok">{d.claims.checks.clear} nothing found</span>{' '}
+                  <span className="chip chip-warn">{d.claims.checks.review} to review</span> <span className="chip chip-suspended">{d.claims.checks.concern} concern</span>
+                </p>
+              </Card>
+
+              <Card title="Keeping cover from lapsing" icon="bell" tone="blue">
+                <div className="kpi-grid">
+                  <Kpi label="Reminders sent" pair={d.lapse.reminders} />
+                  <div className="kpi"><div className="stat-label">Paid after a reminder</div><div className="stat-value">{d.lapse.paidAfter}</div></div>
+                  <div className="kpi"><div className="stat-label">Saved</div><div className="stat-value">{pctText(d.lapse.saveRate)}</div><div className="kpi-foot muted">Of reminded policies</div></div>
+                </div>
+                <table className="table">
+                  <thead><tr><th scope="col">Reminder</th><th scope="col" className="num">Sent</th><th scope="col" className="num">Paid after</th></tr></thead>
+                  <tbody>
+                    {d.lapse.byStage.map((s) => (
+                      <tr key={s.stage}><td>{STAGE_LABEL[s.stage]}</td><td className="num">{s.sent}</td><td className="num">{s.paidAfter}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+                <p className="muted small">Reminders go in the EcoSure chat to whoever pays (the holder or their sponsor). Switch them off or to shadow in AI governance.</p>
+              </Card>
+
+              <Card title="Quotes and the app">
+                <div className="kpi-grid">
+                  <Kpi label="Quotes asked for" pair={d.quotes.requested} />
+                  <Kpi label="Quotes priced" pair={d.quotes.priced} />
+                  <div className="kpi"><div className="stat-label">Quotes bought</div><div className="stat-value">{d.quotes.bought}</div></div>
+                  <div className="kpi"><div className="stat-label">People in the EcoSure app</div><div className="stat-value">{d.app.activeUsers}</div></div>
+                  <div className="kpi"><div className="stat-label">EcoSure app downloads</div><div className="stat-value">{d.app.downloads ?? '–'}</div><div className="kpi-foot muted">{d.app.downloads === null ? 'Stores not connected' : 'From the stores'}</div></div>
+                </div>
+              </Card>
+            </>
+          )
+        }}
+      </ListState>
+    </>
   )
 }

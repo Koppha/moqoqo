@@ -38,8 +38,6 @@ import type { BillCategory, BillCategoryBody,
   HomeLayout,
   Offer,
   OfferBody,
-  AtmRedeemBody,
-  AtmWithdrawal,
   KycLimits,
   Asset,
   AssetUploadBody,
@@ -67,7 +65,35 @@ import type { BillCategory, BillCategoryBody,
   CreateUserBody,
   ErrorCode,
   AdminEsCatalogue,
+  AdminMicroLoan,
+  LoanSettings,
+  BundleNode,
+  BundleNodeBody,
+  LoyaltyOffer,
+  MarketOrder,
+  MarketProduct,
+  MarketSettings,
+  MarketSummary,
+  LoyaltyOfferBody,
+  LoyaltySettings,
+  LoyaltySummary,
+  StopOrderSettings,
+  StopOrderSummary,
+  Advert,
+  AdvertBody,
+  AdvertReport,
+  AdvertWithStats,
+  ReferralSettings,
+  ReferralSummary,
+  AppAnalytics,
+  AppKind,
+  EcoSureAnalytics,
+  StaffAccount,
+  StaffCreateBody,
+  StaffCreated,
+  StoreStatus,
   EsClaim,
+  EsClaimCheck,
   EsClaimDecisionBody,
   EsContent,
   EsProductTextBody,
@@ -306,7 +332,8 @@ export async function requestBlob(path: string): Promise<Blob> {
 
 // ---------- endpoints ----------
 
-export type AdminEsClaim = EsClaim & { holder: PublicUser }
+/** check: the automatic claims checker (when active in AI governance). */
+export type AdminEsClaim = EsClaim & { holder: PublicUser; check?: EsClaimCheck }
 export type AdminEsQuote = EsQuote & { contactName?: string; msisdn?: string; answers: Record<string, string> }
 export type EsQuoteStatus = EsQuote['status']
 
@@ -382,6 +409,7 @@ export const api = {
       request<Page<AdminEsClaim>>('GET', `${A}/ecosure/claims`, { query: { ...q } }),
     decide: (id: string, body: EsClaimDecisionBody) =>
       request<EsClaim>('POST', `${A}/ecosure/claims/${encodeURIComponent(id)}/decision`, { body }),
+    recheck: (id: string) => request<AdminEsClaim>('POST', `${A}/ecosure/claims/${encodeURIComponent(id)}/check`, { body: {} }),
     claimDocument: (id: string, index: number) => requestBlob(`${A}/ecosure/claims/${encodeURIComponent(id)}/documents/${index}`),
     quotes: (q: { status?: EsQuoteStatus | ''; page?: number }) =>
       request<Page<AdminEsQuote>>('GET', `${A}/ecosure/quotes`, { query: { ...q } }),
@@ -390,6 +418,7 @@ export const api = {
     /** Not in shared/api.ts: the server also serves a quote's documents. */
     quoteDocument: (reference: string, index: number) =>
       requestBlob(`${A}/ecosure/quotes/${encodeURIComponent(reference)}/documents/${index}`),
+    analytics: (days: number) => request<EcoSureAnalytics>('GET', `${A}/ecosure/analytics`, { query: { days } }),
     catalogue: () => request<AdminEsCatalogue>('GET', `${A}/ecosure/catalogue`),
     syncCatalogue: () => request<AdminEsCatalogue>('POST', `${A}/ecosure/catalogue/sync`, { body: {} }),
     productText: (code: string, body: EsProductTextBody) =>
@@ -443,6 +472,45 @@ export const api = {
 
   analytics: (days: number) => request<Analytics>('GET', `${A}/analytics`, { query: { days } }),
   performance: (days: number) => request<Performance>('GET', `${A}/performance`, { query: { days } }),
+  appAnalytics: (days: number, app: AppKind | '') => request<AppAnalytics>('GET', `${A}/app-analytics`, { query: { days, app } }),
+  syncStores: () => request<StoreStatus[]>('POST', `${A}/app-analytics/sync-stores`, { body: {} }),
+  loans: {
+    list: (q: { status?: string; page?: number }) => request<Page<AdminMicroLoan> & { counts: Record<string, number> }>('GET', `${A}/loans`, { query: { ...q } }),
+    settings: () => request<LoanSettings>('GET', `${A}/loan-settings`),
+    saveSettings: (body: LoanSettings) => request<LoanSettings>('PUT', `${A}/loan-settings`, { body }),
+  },
+  bundles: {
+    list: () => request<BundleNode[]>('GET', `${A}/bundles`),
+    create: (body: BundleNodeBody) => request<BundleNode>('POST', `${A}/bundles`, { body }),
+    update: (id: string, body: BundleNodeBody) => request<BundleNode>('PUT', `${A}/bundles/${encodeURIComponent(id)}`, { body }),
+    remove: (id: string) => request<void>('DELETE', `${A}/bundles/${encodeURIComponent(id)}`),
+  },
+  market: {
+    summary: () => request<MarketSummary>('GET', `${A}/market-summary`),
+    settings: () => request<MarketSettings>('GET', `${A}/market-settings`),
+    saveSettings: (body: MarketSettings) => request<MarketSettings>('PUT', `${A}/market-settings`, { body }),
+    orders: (q: { status?: string; page?: number }) => request<Page<MarketOrder> & { counts: Record<string, number> }>('GET', `${A}/market/orders`, { query: { ...q } }),
+    resolve: (id: string, body: { outcome: 'refund' | 'release'; note: string }) => request<MarketOrder>('POST', `${A}/market/orders/${encodeURIComponent(id)}/resolve`, { body }),
+    products: (q: { q?: string; page?: number }) => request<Page<MarketProduct>>('GET', `${A}/market/products`, { query: { ...q } }),
+    setProductStatus: (id: string, status: 'active' | 'removed') => request<{ ok: true }>('POST', `${A}/market/products/${encodeURIComponent(id)}/status`, { body: { status } }),
+  },
+  loyalty: {
+    settings: () => request<LoyaltySettings>('GET', `${A}/loyalty-settings`),
+    saveSettings: (body: LoyaltySettings) => request<LoyaltySettings>('PUT', `${A}/loyalty-settings`, { body }),
+    summary: () => request<LoyaltySummary>('GET', `${A}/loyalty-summary`),
+    offers: () => request<LoyaltyOffer[]>('GET', `${A}/loyalty-offers`),
+    createOffer: (body: LoyaltyOfferBody) => request<LoyaltyOffer>('POST', `${A}/loyalty-offers`, { body }),
+    endOffer: (id: string) => request<void>('POST', `${A}/loyalty-offers/${encodeURIComponent(id)}/end`),
+    referralSettings: () => request<ReferralSettings>('GET', `${A}/referral-settings`),
+    saveReferralSettings: (body: ReferralSettings) => request<ReferralSettings>('PUT', `${A}/referral-settings`, { body }),
+    referralSummary: () => request<ReferralSummary>('GET', `${A}/referral-summary`),
+  },
+  staff: {
+    list: () => request<StaffAccount[]>('GET', `${A}/staff`),
+    create: (body: StaffCreateBody) => request<StaffCreated>('POST', `${A}/staff`, { body }),
+    resetPassword: (id: string) => request<StaffCreated>('POST', `${A}/staff/${encodeURIComponent(id)}/reset-password`, { body: {} }),
+    disable: (id: string) => request<StaffAccount[]>('POST', `${A}/staff/${encodeURIComponent(id)}/disable`, { body: {} }),
+  },
   risk: {
     alerts: (q: { status?: RiskAlertStatus | ''; severity?: RiskAlert['severity'] | ''; action?: RiskAlert['action'] | ''; page?: number; pageSize?: number }) => request<Page<RiskAlert>>('GET', `${A}/risk/alerts`, { query: { ...q } }),
     review: (id: string, body: RiskReviewBody) => request<RiskAlert>('POST', `${A}/risk/alerts/${encodeURIComponent(id)}/review`, { body }),
@@ -492,12 +560,17 @@ export const api = {
     broadcast: (body: BroadcastBody) => request<Broadcast>('POST', `${A}/broadcasts`, { body }),
   },
 
+  adverts: {
+    list: () => request<AdvertWithStats[]>('GET', `${A}/adverts`),
+    stats: (id: string, days: number) => request<AdvertReport>('GET', `${A}/adverts/${encodeURIComponent(id)}/stats`, { query: { days } }),
+    create: (body: AdvertBody) => request<Advert>('POST', `${A}/adverts`, { body }),
+    update: (id: string, body: AdvertBody) => request<Advert>('PUT', `${A}/adverts/${encodeURIComponent(id)}`, { body }),
+    remove: (id: string) => request<void>('DELETE', `${A}/adverts/${encodeURIComponent(id)}`),
+  },
+
   kycLimits: {
     get: () => request<KycLimits>('GET', `${A}/kyc-limits`),
     put: (body: KycLimits) => request<KycLimits>('PUT', `${A}/kyc-limits`, { body }),
-  },
-  atm: {
-    redeem: (body: AtmRedeemBody) => request<AtmWithdrawal>('POST', `${A}/atm/redeem`, { body }),
   },
 
   billCategories: {
@@ -505,6 +578,11 @@ export const api = {
     create: (body: BillCategoryBody) => request<BillCategory>('POST', `${A}/bill-categories`, { body }),
     update: (id: string, body: Omit<BillCategoryBody, 'id'>) => request<BillCategory>('PUT', `${A}/bill-categories/${encodeURIComponent(id)}`, { body }),
     remove: (id: string) => request<void>('DELETE', `${A}/bill-categories/${encodeURIComponent(id)}`),
+  },
+  stopOrders: {
+    settings: () => request<StopOrderSettings>('GET', `${A}/stop-order-settings`),
+    saveSettings: (body: StopOrderSettings) => request<StopOrderSettings>('PUT', `${A}/stop-order-settings`, { body }),
+    summary: () => request<StopOrderSummary>('GET', `${A}/stop-order-summary`),
   },
   places: {
     list: () => request<Place[]>('GET', `${A}/places`),

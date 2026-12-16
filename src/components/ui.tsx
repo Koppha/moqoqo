@@ -1,4 +1,5 @@
 import { Ionicons } from '@react-native-vector-icons/ionicons/static'
+import { LinearGradient } from 'expo-linear-gradient'
 import { router } from 'expo-router'
 import type { ComponentProps, ReactNode } from 'react'
 import { Image, KeyboardAvoidingView, Pressable, ScrollView, type StyleProp, StyleSheet, Text, View, type ViewStyle } from 'react-native'
@@ -8,7 +9,7 @@ import { CONTENT_MAX } from '../lib/layout'
 import { apiUrl } from '../lib/server'
 import { useKeyboardScroll, useKeyboardShown } from './useKeyboardScroll'
 import { useIconScale, useIconStyle } from '../lib/iconStyle'
-import { avatarColor, colors, onBackground, radius, shadow } from '../theme'
+import { avatarColor, colors, glass, gradients, isGlossy, onBackground, radius, shadow } from '../theme'
 
 export type IconName = ComponentProps<typeof Ionicons>['name']
 
@@ -29,8 +30,10 @@ export function Screen({ children, footer, scroll = true, dark, style, maxWidth 
   const bottom = useKeyboardShown() ? 0 : safe.bottom
   const below = footer ? 0 : bottom
   const keyboard = useKeyboardScroll()
+  const page = isGlossy && !dark
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: bg }} edges={['top', 'left', 'right']}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: page ? 'transparent' : bg }} edges={['top', 'left', 'right']}>
+      {page && <GlossyPage />}
       <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
         {scroll ? (
           <ScrollView {...keyboard} contentContainerStyle={[{ padding: 16, paddingBottom: 32 + below }, column, style]} keyboardShouldPersistTaps="handled">
@@ -43,6 +46,11 @@ export function Screen({ children, footer, scroll = true, dark, style, maxWidth 
       </KeyboardAvoidingView>
     </SafeAreaView>
   )
+}
+
+/** Glossy: the pearl-to-lavender gradient behind a screen. */
+export function GlossyPage() {
+  return <LinearGradient colors={gradients.page} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={StyleSheet.absoluteFill} pointerEvents="none" />
 }
 
 /** Centered title with a round back button, as in the reference. */
@@ -66,21 +74,21 @@ export function Header({ title, back = true, right, dark }: { title: string; bac
 
 export function CircleIconButton({ icon, onPress, label, dark }: { icon: IconName; onPress?: () => void; label: string; dark?: boolean }) {
   return (
-    <Pressable accessibilityLabel={label} onPress={onPress} style={[s.circleBtn, dark && s.circleBtnDark]}>
+    <Pressable accessibilityLabel={label} onPress={onPress} style={[s.circleBtn, isGlossy && !dark && glass, dark && s.circleBtnDark]}>
       <Icon name={icon} size={20} color={dark ? colors.heroText : colors.text} />
     </Pressable>
   )
 }
 
 export function Card({ children, style }: { children: ReactNode; style?: StyleProp<ViewStyle> }) {
-  return <View style={[s.card, style]}>{children}</View>
+  return <View style={[s.card, isGlossy && glass, style]}>{children}</View>
 }
 
 /** Round outlined icon with a label underneath (Send / Request / Top up …). */
 export function ActionButton({ icon, label, onPress }: { icon: IconName; label: string; onPress?: () => void }) {
   return (
     <Pressable accessibilityRole="button" accessibilityLabel={label} onPress={onPress} style={s.action}>
-      <View style={s.actionCircle}><Icon name={icon} size={22} color={colors.text} /></View>
+      <View style={[s.actionCircle, isGlossy && glass]}><Icon name={icon} size={22} color={colors.text} /></View>
       <Text style={s.actionLabel} numberOfLines={2}>{label}</Text>
     </Pressable>
   )

@@ -88,6 +88,10 @@ export async function adminRoutes(app: FastifyInstance, ctx: Ctx, onConfigChange
       [body.email],
     )
     // Locked after the portal's wrong-attempt limit, for its lock time (DFS guidelines 3.2.5b-v); every try is logged.
+    if (admin?.disabled_at) {
+      await logAuthEvent(ctx.db, { adminId: admin.id, kind: 'login_failed', ip: req.ip, detail: 'account closed' })
+      throw new AppError('UNAUTHORIZED', 'Wrong email or password')
+    }
     if (admin?.locked) {
       await logAuthEvent(ctx.db, { adminId: admin.id, kind: 'login_failed', ip: req.ip, detail: 'locked' })
       throw new AppError('PIN_LOCKED', 'Too many wrong passwords. This account is locked for a while; ask another admin or try later')

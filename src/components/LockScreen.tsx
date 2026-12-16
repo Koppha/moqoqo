@@ -22,12 +22,12 @@ export function LockScreen() {
   return (
     <Modal visible={locked} animationType="fade" onRequestClose={() => {}} statusBarTranslucent>
       {/* Mounted per lock, so the error resets and biometrics are offered each time. */}
-      {locked && <LockBody name={session.user.businessName ?? session.user.name} msisdn={session.user.msisdn} />}
+      {locked && <LockBody name={session.user.businessName ?? session.user.name} msisdn={session.user.msisdn} photo={session.user.photo} />}
     </Modal>
   )
 }
 
-function LockBody({ name, msisdn }: { name: string; msisdn: string }) {
+function LockBody({ name, msisdn, photo }: { name: string; msisdn: string; photo?: string }) {
   const t = useT()
   const { biometrics, unlockWithPin, unlockWithBiometrics, signOut } = useAuth()
   const [error, setError] = useState<string | null>(null)
@@ -50,7 +50,7 @@ function LockBody({ name, msisdn }: { name: string; msisdn: string }) {
     <SafeAreaView style={k.frame}>
       <View style={k.column}>
       <View style={k.top}>
-        <Avatar name={name} size={64} color={colors.primary} />
+        <Avatar name={name} size={64} color={colors.primary} photo={photo} />
         <Text style={k.hello}>{t.auth.welcomeBack(name.split(' ')[0])}</Text>
         <Text style={k.number}>{maskMsisdn(msisdn)}</Text>
         <Text style={k.hint}>{t.auth.unlockPin}</Text>

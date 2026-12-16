@@ -1,7 +1,7 @@
 import { router, useFocusEffect } from 'expo-router'
 import { useCallback, useState } from 'react'
-import { Alert, Image, StyleSheet, Text, TextInput } from 'react-native'
-import { localNumber, type StopOrder, type StopOrderRun } from '../../../shared/api'
+import { Alert, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
+import { localNumber, type StopOrder, type StopOrderKind, type StopOrderRun } from '../../../shared/api'
 import { Sheet, SheetOption } from '../../components/Sheet'
 import { Avatar, Button, Card, Header, Icon, ListRow, Screen, SectionTitle, type IconName } from '../../components/ui'
 import { useT } from '../../i18n'
@@ -12,6 +12,8 @@ import { apiUrl } from '../../lib/server'
 import { useLocalized } from '../../lib/services'
 import { useMoqoqo } from '../../state/useMoqoqo'
 import { colors, radius } from '../../theme'
+
+const KIND_ICON: Record<StopOrderKind, IconName> = { bill: 'receipt', send: 'person', airtime: 'call', bundle: 'cellular', merchant: 'storefront' }
 
 /** Me › Stop orders: payments that go by themselves on their day, and the saved bills and people they pay. */
 export default function StopOrders() {
@@ -26,6 +28,8 @@ export default function StopOrders() {
   const [adding, setAdding] = useState(false)
   const [number, setNumber] = useState('')
   const [nickname, setNickname] = useState('')
+  const [renaming, setRenaming] = useState<StopOrder | null>(null)
+  const [newName, setNewName] = useState('')
 
   const load = useCallback(() => {
     api<StopOrder[]>('/v1/stop-orders').then(setOrders, () => setOrders((o) => o ?? []))
@@ -50,8 +54,20 @@ export default function StopOrders() {
       oops(e)
     }
   }
+  /** Rename it or change when to be warned; the sheet shows the result. */
+  const update = async (o: StopOrder, body: { name?: string; warnDays?: number[] }) => {
+    try {
+      const next = await api<StopOrder>(`/v1/stop-orders/${o.id}`, { method: 'PUT', body })
+      setOpen((cur) => (cur?.id === o.id ? next : cur))
+      load()
+    } catch (e) {
+      oops(e)
+    }
+  }
+  const toggleWarn = (o: StopOrder, d: number) =>
+    update(o, { warnDays: o.warnDays.includes(d) ? o.warnDays.filter((x) => x !== d) : [...o.warnDays, d].sort((a, b) => b - a) })
   const cancel = (o: StopOrder) =>
-    Alert.alert(t.stopOrders.cancelTitle(o.label), t.stopOrders.cancelBody, [
+    Alert.alert(t.stopOrders.cancelTitle(o.name || o.label), t.stopOrders.cancelBody, [
       { text: t.stopOrders.keep, style: 'cancel' },
       { text: t.stopOrders.cancel, style: 'destructive', onPress: () => api(`/v1/stop-orders/${o.id}`, { method: 'DELETE' }).then(() => { setOpen(null); load() }, oops) },
     ])
@@ -81,8 +97,8 @@ export default function StopOrders() {
       <Card style={{ paddingVertical: 4 }}>
         {active.length === 0 ? <Text style={s.none}>{t.stopOrders.none}</Text> : active.map((o, i) => (
           <ListRow key={o.id} last={i === active.length - 1} onPress={() => show(o)}
-            left={<Avatar name={o.label} icon={o.kind === 'bill' ? 'receipt' : 'person'} color={o.status === 'paused' ? colors.muted : colors.primary} size={42} />}
-            title={`${fmt(o.amount)} · ${o.label}`}
+            left={<Avatar name={o.name || o.label} icon={KIND_ICON[o.kind]} color={o.status === 'paused' ? colors.muted : colors.primary} size={42} />}
+            title={`${fmt(o.amount)} · ${o.name || o.label}`}
             subtitle={o.status === 'paused' ? t.stopOrders.paused : `${schedule(o)} · ${t.stopOrders.next(o.nextRun)}${o.last?.status === 'retrying' ? ` · ${t.stopOrders.retrying}` : ''}`}
             right={<Icon name="chevron-forward" size={18} color={colors.muted} />} />
         ))}
@@ -115,10 +131,11 @@ export default function StopOrders() {
         ))}
       </Card>
 
-      <Sheet visible={!!open} title={open?.label} onClose={() => setOpen(null)}>
+      <Sheet visible={!!open} title={open ? open.name || open.label : undefined} onClose={() => setOpen(null)}>
         {open && (
           <>
             <Text style={s.sheetLine}>{fmt(open.amount)} · {schedule(open)}</Text>
+            {open.name ? <Text style={s.sheetMuted}>{open.label}</Text> : null}
             <Text style={s.sheetMuted}>{open.status === 'paused' ? t.stopOrders.paused : t.stopOrders.next(open.nextRun)}{open.remaining !== undefined ? ` · ${t.stopOrders.left(open.remaining)}` : ''}</Text>
             {runs.slice(0, 5).map((r) => (
               <Text key={r.id} style={s.run}>{r.dueOn} · {fmt(r.amount)} · {t.stopOrders.runStatus[r.status]}{r.error ? ` (${r.error})` : ''}</Text>
@@ -126,9 +143,26 @@ export default function StopOrders() {
             {open.status === 'active'
               ? <SheetOption icon="pause" color="#D97706" title={t.stopOrders.pause} subtitle={t.stopOrders.pauseHint} onPress={() => setStatus(open, 'paused')} />
               : <SheetOption icon="play" color="#16A34A" title={t.stopOrders.resume} subtitle={t.stopOrders.resumeHint} onPress={() => setStatus(open, 'active')} />}
+            <Text style={s.warnLabel}>{t.stopOrders.warnLabel}</Text>
+            <View style={s.warnRow}>
+              {[7, 3, 1].map((d) => (
+                <Pressable key={d} accessibilityRole="checkbox" accessibilityState={{ checked: open.warnDays.includes(d) }} onPress={() => toggleWarn(open, d)}
+                  style={[s.warnChip, open.warnDays.includes(d) && s.warnChipOn]}>
+                  <Text style={[s.warnChipText, open.warnDays.includes(d) && { color: '#fff' }]}>{t.stopOrders.warnDay(d)}</Text>
+                </Pressable>
+              ))}
+            </View>
+            <SheetOption icon="create-outline" color={colors.primary} title={t.stopOrders.rename} subtitle={t.stopOrders.renameHint}
+              onPress={() => { setNewName(open.name ?? ''); setRenaming(open); setOpen(null) }} />
             <SheetOption icon="close-circle" color={colors.danger} title={t.stopOrders.cancel} subtitle="" onPress={() => cancel(open)} />
           </>
         )}
+      </Sheet>
+
+      <Sheet typing visible={!!renaming} title={t.stopOrders.rename} onClose={() => setRenaming(null)}>
+        <TextInput style={s.input} value={newName} onChangeText={setNewName} maxLength={40} placeholder={t.stopOrders.namePh}
+          placeholderTextColor={colors.muted} accessibilityLabel={t.stopOrders.nameLabel} autoFocus />
+        <Button label={t.stopOrders.save} icon="checkmark" onPress={() => { if (renaming) void update(renaming, { name: newName.trim() }); setRenaming(null) }} />
       </Sheet>
 
       <Sheet typing visible={adding} title={t.saved.addPerson} onClose={() => setAdding(false)}>
@@ -149,5 +183,10 @@ const s = StyleSheet.create({
   sheetLine: { fontSize: 17, fontWeight: '700', color: colors.text },
   sheetMuted: { fontSize: 14, color: colors.muted, marginTop: 4, marginBottom: 8 },
   run: { fontSize: 13, color: colors.text, paddingVertical: 3 },
+  warnLabel: { fontSize: 12.5, fontWeight: '700', color: colors.muted, marginTop: 12, marginBottom: 8 },
+  warnRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginBottom: 8 },
+  warnChip: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface },
+  warnChipOn: { backgroundColor: colors.primary, borderColor: colors.primary },
+  warnChipText: { fontSize: 13.5, fontWeight: '600', color: colors.text },
   input: { backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, paddingHorizontal: 14, paddingVertical: 14, fontSize: 16, color: colors.text },
 })

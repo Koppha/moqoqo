@@ -1,5 +1,5 @@
 import * as ImagePicker from 'expo-image-picker'
-import { router, useLocalSearchParams } from 'expo-router'
+import { Redirect, router, useLocalSearchParams } from 'expo-router'
 import { useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
 import { checkServiceValues, localNumber, phoneNetwork, serviceAmount, serviceFee, type ServiceDef, type ServiceField, type ServiceQuote, type ServiceResult, type ServiceValues } from '../../../shared/api'
@@ -31,10 +31,12 @@ export default function ServiceScreen() {
   const { services } = useServices()
   const def = services.find((s) => s.id === id) ?? cachedService(id)
   if (!def) return <Screen><Header title={t.svc.title} /><ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} /></Screen>
+  // Bundles come from the portal's bundle catalogue, menu by menu.
+  if (def.executor === 'bundle') return <Redirect href="/bundles" />
   return <ServiceForm key={def.id} def={def} title={L(def.name)} />
 }
 
-/** Phone fields that offer "My number" start with it (airtime, bundles), when that number's network is one they take. */
+/** Phone fields that offer "Self" (my own number) start with it (airtime, bundles), when that number's network is one they take. */
 function ownNumberDefaults(def: ServiceDef, msisdn?: string): ServiceValues {
   const own = msisdn ? localNumber(msisdn) : ''
   const net = phoneNetwork(own)

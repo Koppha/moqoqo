@@ -20,6 +20,9 @@ export const MODEL_DEFAULTS: Record<ConfigurableModel, { mode: AiModelMode; para
     params: { structuringAmount: 5000, structuringCount: 3, passThroughMin: 2000, passThroughPercent: 80, dormantDays: 90, dormantAmount: 2000 },
   },
   case_summary: { mode: 'active', params: {} },
+  claim_check: { mode: 'active', params: { recentMemberDays: 60, simSwapDays: 30 } },
+  lapse_prevention: { mode: 'active', params: { daysBefore: 3, lastCallDays: 7 } },
+  loan_score: { mode: 'active', params: { maxLimit: 2000, minScore: 30 } },
 }
 
 export interface ModelConfig { key: ConfigurableModel; version: number; mode: AiModelMode; params: Record<string, number> }

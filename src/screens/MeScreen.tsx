@@ -229,7 +229,7 @@ export default function MeScreen() {
             trackColor={{ true: colors.primary, false: colors.border }} thumbColor="#fff" accessibilityLabel={t.me.soundbox[0]} />} />}
         {ROWS.map(([key, icon, color], i) => {
           const [name, sub] = key === 'language' ? [t.me.language, t.langName] : key === 'display' ? [t.me.display, t.me.displayModes[displayMode]] : key === 'icons' ? [t.me.icons, `${t.me.iconStyles[iconStyle]} · ${t.me.iconSizes[iconSize]}`] : key === 'privacy' ? [t.friends.privacy[0], t.friends.policies[policy]] : key === 'notifications' ? t.notifications.meRow : t.me[key]
-          const open = () => (key === 'language' || key === 'display' || key === 'icons' || key === 'privacy' || key === 'security' ? setSheet(key) : key === 'notifications' ? router.push('/notifications') : key === 'help' ? openHelp() : key === 'intro' ? router.push('/onboarding') : key === 'findUs' ? router.push('/places') : key === 'stopOrders' ? router.push('/stop-orders') : key === 'feedback' || key === 'contact' ? setSheet(key) : key === 'share' ? shareApp() : toast(name))
+          const open = () => (key === 'language' || key === 'display' || key === 'icons' || key === 'privacy' || key === 'security' ? setSheet(key) : key === 'notifications' ? router.push('/notifications') : key === 'help' ? openHelp() : key === 'intro' ? router.push('/onboarding') : key === 'findUs' ? router.push('/places') : key === 'stopOrders' ? router.push('/stop-orders') : key === 'feedback' || key === 'contact' ? setSheet(key) : key === 'share' ? (mode === 'customer' ? router.push('/refer') : shareApp()) : toast(name))
           return (
             <ListRow key={key} last={i === ROWS.length - 1} onPress={open}
               left={<Avatar name={name} icon={icon} color={color} size={40} />}
@@ -270,8 +270,8 @@ export default function MeScreen() {
       </Sheet>
 
       <Sheet visible={sheet === 'display'} title={t.me.display} onClose={() => setSheet(null)}>
-        {(['system', 'light', 'dark'] as DisplayMode[]).map((mode) => (
-          <SheetOption key={mode} icon={mode === 'system' ? 'phone-portrait' : mode === 'light' ? 'sunny' : 'moon'} color={mode === 'dark' ? '#14151A' : mode === 'light' ? '#F59E0B' : '#5B2C9F'}
+        {(['system', 'light', 'dark', 'glossy'] as DisplayMode[]).map((mode) => (
+          <SheetOption key={mode} icon={mode === 'system' ? 'phone-portrait' : mode === 'light' ? 'sunny' : mode === 'dark' ? 'moon' : 'sparkles'} color={mode === 'dark' ? '#14151A' : mode === 'light' ? '#F59E0B' : '#5B2C9F'}
             title={t.me.displayModes[mode]} subtitle={t.me.displayHints[mode]} selected={mode === displayMode}
             onPress={() => { setSheet(null); setDisplayMode(mode, pathname).catch(() => {}) }} />
         ))}

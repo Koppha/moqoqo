@@ -95,7 +95,7 @@ export function AuthProvider({ children, initialAdmin }: { children: ReactNode; 
   }, [clear, navigate])
 
   const value = useMemo<AuthState>(
-    () => ({ admin, canWrite: admin?.role === 'admin', expired, login, logout }),
+    () => ({ admin, canWrite: admin?.role === 'admin' || admin?.role === 'ecosure', expired, login, logout }),
     [admin, expired, login, logout],
   )
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

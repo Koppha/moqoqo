@@ -25,9 +25,9 @@ describe('merchant money', () => {
     const before = await balanceOf(t, cafe.token)
     const own = await service('svc-airtime', { number: '62888001', amount: '20' })
     expect(own.body.transaction).toMatchObject({ amount: -20, description: 'Airtime · 62888001' })
-    const other = await service('svc-bundles', { number: '62000021', bundle: 'W1GB' })
-    expect(other.body.transaction).toMatchObject({ amount: -30, description: 'Bundles · 62000021' })
-    expect(await balanceOf(t, cafe.token)).toBe(before - 50)
+    const other = await service('svc-bundles', { number: '62000021', bundle: 'TBC-DATA-DAY-1GB' })
+    expect(other.body.transaction).toMatchObject({ amount: -20, description: 'Bundles · 62000021' })
+    expect(await balanceOf(t, cafe.token)).toBe(before - 40)
   })
 
   it('pays another merchant by code, never itself', async () => {

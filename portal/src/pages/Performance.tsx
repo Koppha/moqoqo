@@ -41,7 +41,7 @@ const pct = (n: number, digits = 0) => `${(n * 100).toFixed(digits)}%`
 const ms = (n: number | null) => (n === null ? '–' : n >= 1000 ? `${(n / 1000).toFixed(1)} s` : `${n} ms`)
 
 /** Change against the period before: green up, red down (or the other way round when `lowerIsBetter`). */
-function Delta({ pair, lowerIsBetter = false }: { pair: PerfPair; lowerIsBetter?: boolean }) {
+export function Delta({ pair, lowerIsBetter = false }: { pair: PerfPair; lowerIsBetter?: boolean }) {
   const { current, previous } = pair
   if (!previous) return <span className="delta delta-flat">{current ? 'New' : '–'}</span>
   const change = (current - previous) / previous
@@ -54,7 +54,7 @@ function Delta({ pair, lowerIsBetter = false }: { pair: PerfPair; lowerIsBetter?
   )
 }
 
-function Kpi({ label, pair, format = (n) => n.toLocaleString('en') }: { label: string; pair: PerfPair; format?: (n: number) => string }) {
+export function Kpi({ label, pair, format = (n) => n.toLocaleString('en') }: { label: string; pair: PerfPair; format?: (n: number) => string }) {
   return (
     <div className="kpi">
       <div className="stat-label">{label}</div>

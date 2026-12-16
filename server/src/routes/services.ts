@@ -9,6 +9,7 @@ import { hashSecret } from '../lib/crypto'
 import { fromCents } from '../lib/money'
 import { iso } from '../lib/time'
 import { myWithdrawals } from '../services/atm'
+import { allBundleNodes, bundleCatalogue, deleteBundleNode, saveBundleNode } from '../services/bundles'
 import * as catalogue from '../services/catalogue'
 import { checkPin, checkStrongPin, parsePin } from '../services/pins'
 import { getUsers, toPublicUser } from '../services/users'
@@ -22,6 +23,7 @@ export async function serviceRoutes(app: FastifyInstance, ctx: Ctx) {
   const auth = { preHandler: authUser(ctx) }
 
   app.get('/v1/services', auth, async () => catalogue.listServices(ctx.db, { enabledOnly: true }))
+  app.get('/v1/bundles', auth, async () => bundleCatalogue(ctx.db))
 
   app.post('/v1/services/:id/quote', auth, async (req) => {
     const { id } = parse(z.object({ id: zId }), req.params)
@@ -129,6 +131,34 @@ export async function serviceAdminRoutes(app: FastifyInstance, ctx: Ctx) {
   const auth = { preHandler: authAdmin(ctx) }
 
   app.get('/admin/v1/services', auth, async () => catalogue.listServices(ctx.db, { enabledOnly: false }))
+
+  // Bundle catalogue: menus and bundles (pricePlanCode) for the Bundles service.
+  const zText = z.object({ en: z.string().trim().min(1).max(120), st: z.string().trim().max(120) })
+  const zNode = z.object({
+    parentId: zId.nullable(), kind: z.enum(['menu', 'bundle']), name: zText,
+    description: z.object({ en: z.string().trim().max(200), st: z.string().trim().max(200) }).optional(),
+    sort: z.number().int().min(0).max(100_000), enabled: z.boolean(),
+    pricePlanCode: z.string().trim().min(1).max(60).optional(), price: z.number().positive().max(100_000).optional(),
+  })
+  app.get('/admin/v1/bundles', auth, async () => allBundleNodes(ctx.db))
+  app.post('/admin/v1/bundles', auth, async (req, reply) => {
+    const saved = await saveBundleNode(ctx.db, null, parse(zNode, req.body))
+    await audit(ctx.db, req.admin, 'bundle.create', `bundle:${saved.id}`, `${saved.name.en}${saved.pricePlanCode ? ` · ${saved.pricePlanCode}` : ''}`)
+    reply.code(201)
+    return saved
+  })
+  app.put('/admin/v1/bundles/:id', auth, async (req) => {
+    const { id } = parse(z.object({ id: zId }), req.params)
+    const saved = await saveBundleNode(ctx.db, id, parse(zNode, req.body))
+    await audit(ctx.db, req.admin, 'bundle.update', `bundle:${id}`, `${saved.name.en}${saved.pricePlanCode ? ` · ${saved.pricePlanCode}` : ''}${saved.enabled ? '' : ' (off)'}`)
+    return saved
+  })
+  app.delete('/admin/v1/bundles/:id', auth, async (req, reply) => {
+    const { id } = parse(z.object({ id: zId }), req.params)
+    await deleteBundleNode(ctx.db, id)
+    await audit(ctx.db, req.admin, 'bundle.delete', `bundle:${id}`)
+    return noContent(reply)
+  })
 
   const zLimit = z.number().min(0).max(1_000_000).nullable()
   const zGroups = z.object(Object.fromEntries(LIMIT_GROUPS.map((g) => [g, zLimit])) as Record<LimitGroup, typeof zLimit>)

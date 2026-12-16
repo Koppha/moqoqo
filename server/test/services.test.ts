@@ -96,8 +96,8 @@ describe('customer services', () => {
   it('buys Econet airtime and bundles (Econet numbers only)', async () => {
     const airtime = await submit('svc-airtime', { number: '62000021', amount: '10' })
     expect(airtime.body.transaction).toMatchObject({ amount: -10, description: 'Airtime · 62000021' })
-    const bundle = await submit('svc-bundles', { number: '62555010', bundle: 'W1GB' })
-    expect(bundle.body.transaction).toMatchObject({ amount: -30, description: 'Bundles · 62555010' })
+    const bundle = await submit('svc-bundles', { number: '62555010', bundle: 'TBC-DATA-DAY-1GB' })
+    expect(bundle.body.transaction).toMatchObject({ amount: -20, description: 'Bundles · 62555010' })
     const vodacom = await submit('svc-airtime', { number: '58123456', amount: '10' })
     expect(vodacom.status).toBe(400)
   })

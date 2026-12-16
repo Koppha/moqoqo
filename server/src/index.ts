@@ -9,7 +9,7 @@ const { createServer } = await import('./server')
 
 const config = loadConfig()
 const server = await createServer(config)
-const { app, configWatcher, intentSweeper, atmSweeper, stopOrderSweeper, splitSweeper, loanSweeper, ecosureSync, surveillance, push, apiMetrics } = server
+const { app, configWatcher, intentSweeper, atmSweeper, stopOrderSweeper, splitSweeper, loanSweeper, ecosureSync, lapseSweeper, storeSync, ecocashReconciler, microLoanSweeper, loyaltySweeper, marketSweeper, surveillance, push, apiMetrics } = server
 
 await app.listen({ port: config.port, host: config.host })
 claimLoopback(config.host, config.port)
@@ -21,6 +21,12 @@ stopOrderSweeper.start()
 splitSweeper.start()
 loanSweeper.start()
 ecosureSync.start()
+lapseSweeper.start()
+storeSync.start()
+ecocashReconciler.start()
+microLoanSweeper.start()
+loyaltySweeper.start()
+marketSweeper.start()
 surveillance.start()
 if (config.pushEnabled) push.start()
 apiMetrics.start()

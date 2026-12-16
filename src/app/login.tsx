@@ -144,12 +144,18 @@ export default function Login() {
             ))}
           </View>
           <Pressable disabled={!CAN_CHANGE_SERVER} onLongPress={() => { setServerText(apiUrl().replace(/^http:\/\//, '')); setServerError(null); setServerOpen(true) }}
-            accessibilityLabel={CAN_CHANGE_SERVER ? t.auth.serverTitle : undefined} style={[l.logo, ECOSURE && l.logoGlass]}>
-            {ecoSureIcon ? <Image source={{ uri: ecoSureIcon }} style={l.logoImage} accessibilityIgnoresInvertColors />
-              : <Icon name={ECOSURE ? 'shield-checkmark' : 'chatbubbles'} size={34} color="#fff" />}
+            accessibilityLabel={CAN_CHANGE_SERVER ? t.auth.serverTitle : 'EcoCash'} style={ECOSURE ? [l.logo, l.logoGlass] : l.brand}>
+            {!ECOSURE ? <Image source={require('../../assets/ecocash-logo-light.png')} style={l.brandImage} resizeMode="contain" accessibilityIgnoresInvertColors />
+              : ecoSureIcon ? <Image source={{ uri: ecoSureIcon }} style={l.logoImage} accessibilityIgnoresInvertColors />
+              : <Icon name="shield-checkmark" size={34} color="#fff" />}
           </Pressable>
-          <Text style={l.title}>{APP === 'business' ? t.auth.welcomeBusiness : APP === 'ecosure' ? t.auth.welcomeEcoSure : APP === 'society' ? t.auth.welcomeSociety : t.auth.welcome}</Text>
-          <Text style={[l.tagline, ECOSURE && l.onGradient]}>{APP === 'business' ? t.auth.taglineBusiness : APP === 'ecosure' ? t.auth.taglineEcoSure : APP === 'society' ? t.auth.taglineSociety : t.auth.tagline}</Text>
+          {/* The EcoCash apps show only the logo; EcoSure keeps its welcome words under its icon. */}
+          {ECOSURE && (
+            <>
+              <Text style={l.title}>{t.auth.welcomeEcoSure}</Text>
+              <Text style={[l.tagline, l.onGradient]}>{t.auth.taglineEcoSure}</Text>
+            </>
+          )}
         </LinearGradient>
 
         {step === 'number' ? (
@@ -270,6 +276,9 @@ const l = StyleSheet.create({
   logo: { width: 72, height: 72, borderRadius: 36, backgroundColor: colors.primary, alignItems: 'center', justifyContent: 'center', marginTop: 18 },
   // The EcoSure app signs in under EcoSure's own blue-to-purple header.
   logoImage: { width: 72, height: 72, borderRadius: 36 },
+  // The EcoCash logo with "Eco" in white for the blue header (assets/ecocash-logo-light.png, 450 × 134).
+  brand: { marginTop: 22, marginBottom: 10, alignItems: 'center', justifyContent: 'center' },
+  brandImage: { width: 240, height: 72 },
   logoGlass: { backgroundColor: 'rgba(255,255,255,0.2)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.4)' },
   onGradient: { color: 'rgba(255,255,255,0.85)' },
   back: { position: 'absolute', left: 20, width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.2)', alignItems: 'center', justifyContent: 'center', zIndex: 1 },

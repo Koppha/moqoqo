@@ -34,13 +34,21 @@ function describe(row: TransactionRow, side: Side, other: string): string {
       // label: "ATM withdrawal ATM-000001 (incl. fee M5.00)" / "… expired: money back" / "ATM cash ATM-000001 · Kingsway ATM"
       case 'atm': return row.label ?? 'ATM withdrawal'
       case 'atm_refund': return row.label ?? 'ATM withdrawal: money back'
+      // label: "<partner> · loan LN-000001" / "<partner> · repay LN-000001"
+      case 'loan': return row.label ?? 'Loan paid in'
+      case 'loan_repay': return row.label ?? 'Loan repayment'
+      case 'loyalty': return row.label ?? 'EcoCash Rewards'
+      case 'market': return row.label ?? 'Marketplace'
+      case 'market_payout': return row.label ?? 'Marketplace sale'
+      case 'market_refund': return row.label ?? 'Marketplace refund'
+      case 'market_fee': return row.label ?? 'Marketplace commission'
     }
   })()
   return row.note && !LABELLED.has(row.kind) ? `${base} · ${row.note}` : base
 }
 
 /** Kinds whose label is the whole description (no note appended). */
-const LABELLED = new Set<TransactionRow['kind']>(['bill', 'ecosure', 'claim', 'topup', 'withdraw', 'fee', 'service', 'atm', 'atm_refund'])
+const LABELLED = new Set<TransactionRow['kind']>(['bill', 'ecosure', 'claim', 'topup', 'withdraw', 'fee', 'service', 'atm', 'atm_refund', 'loan', 'loan_repay', 'loyalty', 'market', 'market_payout', 'market_refund', 'market_fee'])
 
 const SYSTEM_NAME = 'EcoCash'
 /**

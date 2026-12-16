@@ -90,7 +90,13 @@ export default function Society() {
   }
 
   const decide = async (x: SocietyTransfer, action: 'approve' | 'reject') => {
-    const pin = await askPin({ amount: x.amount, label: `${action === 'approve' ? t.society.approve : t.society.reject} · ${t.society.decideLabel(x.reference)}` })
+    // A society in ETL's Mekhatlo system takes the Mekhatlo PIN for approvals (sent on to ETL), not the EcoCash PIN.
+    const mekhatlo = d.approvalPin === 'mekhatlo'
+    const pin = await askPin({
+      amount: x.amount,
+      label: `${action === 'approve' ? t.society.approve : t.society.reject} · ${t.society.decideLabel(x.reference)}`,
+      ...(mekhatlo ? { title: t.society.mekhatloPin, noBiometrics: true } : {}),
+    })
     if (!pin) return
     try {
       const res = await api<SocietyTransfer>(`/v1/society-transfers/${x.id}/${action}`, { body: { pin } })

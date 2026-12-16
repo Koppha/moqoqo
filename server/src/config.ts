@@ -1,4 +1,8 @@
 import { resolve } from 'node:path'
+import type { AppKind } from '../../shared/api'
+import type { EcoCashOpenApiConfig } from './gateways/ecocashOpenApi'
+import type { EtlSocietiesConfig } from './gateways/etlSocieties'
+import type { AppStoreConfig, PlayConfig } from './gateways/stores'
 
 export interface Config {
   port: number
@@ -31,6 +35,20 @@ export interface Config {
   econetSimSwap: { url: string; key: string; header: string; cacheSeconds: number; timeoutMs: number } | null
   /** EcoSure policy manager package list (funeral prices and cover terms); null = keep the catalogue in the database. */
   ecosurePackages: { url: string; syncMinutes: number; timeoutMs: number } | null
+  /** The live EcoCash wallet (EcoCash Open API); null = the in-database stand-in ledger. */
+  ecocash: (EcoCashOpenApiConfig & {
+    allowMoney: boolean
+    merchantPay: 'push' | 'pinless' | 'consent'
+    pendingWaitMs: number
+    verifyPins: boolean
+    callbackSecret: string | null
+  }) | null
+  /** ETL's Mekhatlo societies system through its external proxy; null = societies kept on this server. */
+  etlSocieties: (EtlSocietiesConfig & { approvalPin: 'mekhatlo' | 'ecocash'; allowWrites: boolean }) | null
+  /** Google Play Console installs reports (App analytics downloads); null until its key is set. */
+  googlePlay: PlayConfig | null
+  /** App Store Connect sales reports (App analytics downloads); null until its key is set. */
+  appStore: AppStoreConfig | null
   /** Per-connection limit on sign-in, PIN and sign-up attempts (on unless RATE_LIMIT=false). */
   rateLimit: boolean
   /** Android SMS Retriever app hashes per app, from SMS_APP_HASHES="customer:AbC123xyZ_1,business:…". */
@@ -50,6 +68,21 @@ const DEFAULT_ORIGINS = [
   'http://localhost:8081', // Expo dev server / web
   'http://localhost:19006', // Expo web (legacy port)
 ]
+
+/** Our four apps on the stores (app.config.ts). */
+const DEFAULT_PACKAGES: Partial<Record<AppKind, string>> = {
+  customer: 'com.ecocashsuper.app', business: 'com.ecocashsuper.business', ecosure: 'com.ecocashsuper.ecosure', society: 'com.ecocashsuper.mekhatlo',
+}
+/** "customer:com.x,ecosure:com.y" → { customer: 'com.x', ecosure: 'com.y' }; unset → the defaults. */
+function appMap(raw: string | undefined, fallback: Partial<Record<AppKind, string>>): Partial<Record<AppKind, string>> {
+  if (!raw?.trim()) return fallback
+  const out: Partial<Record<AppKind, string>> = {}
+  for (const part of raw.split(',')) {
+    const [app, id] = part.split(':').map((x) => x.trim())
+    if ((['customer', 'business', 'ecosure', 'society'] as string[]).includes(app) && id) out[app as AppKind] = id
+  }
+  return out
+}
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const origins = env.CORS_ORIGINS?.trim()
@@ -86,6 +119,63 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           url: env.ECOSURE_PACKAGES_URL.trim(),
           syncMinutes: Number(env.ECOSURE_PACKAGES_SYNC_MINUTES) > 0 ? Number(env.ECOSURE_PACKAGES_SYNC_MINUTES) : 60,
           timeoutMs: 8000,
+        }
+      : null,
+    ecocash: env.ECOCASH_WALLET_URL?.trim()
+      ? (() => {
+          const list = (v: string | undefined, d: string) => (v?.trim() || d).split(',').map((x) => x.trim()).filter(Boolean)
+          const secret = env.ECOCASH_CALLBACK_SECRET?.trim() || null
+          const algo = env.ECOCASH_CHECKSUM_ALGORITHM?.trim()
+          const merchantPay = env.ECOCASH_MERCHANT_PAY?.trim()
+          return {
+            walletUrl: env.ECOCASH_WALLET_URL!.trim(),
+            servicesUrl: env.ECOCASH_SERVICES_URL?.trim() || null,
+            vendorCode: env.ECOCASH_VENDOR_CODE?.trim() ?? '',
+            apiKey: env.ECOCASH_API_KEY?.trim() ?? '',
+            authorization: env.ECOCASH_AUTHORIZATION?.trim() ?? '',
+            checksum: {
+              algorithm: algo === 'md5' || algo === 'sha1' || algo === 'sha256' || algo === 'hmac-sha256' ? algo : 'none',
+              template: env.ECOCASH_CHECKSUM_TEMPLATE ?? '',
+              secret: env.ECOCASH_CHECKSUM_SECRET ?? '',
+              uppercase: env.ECOCASH_CHECKSUM_UPPERCASE === 'true',
+            },
+            successStatuses: list(env.ECOCASH_SUCCESS_STATUSES, '200,SUCCESS,SUCCESSFUL,TS'),
+            pendingStatuses: list(env.ECOCASH_PENDING_STATUSES, 'PENDING,PROCESSING,TI,201,202'),
+            callbackUrl: env.ECOCASH_CALLBACK_URL?.trim() ? `${env.ECOCASH_CALLBACK_URL.trim()}${secret ? `?token=${encodeURIComponent(secret)}` : ''}` : null,
+            timeoutMs: Number(env.ECOCASH_TIMEOUT_MS) > 0 ? Number(env.ECOCASH_TIMEOUT_MS) : 30_000,
+            // Live money only when switched on explicitly.
+            allowMoney: env.ECOCASH_ALLOW_MONEY === 'true',
+            merchantPay: merchantPay === 'pinless' || merchantPay === 'consent' ? merchantPay : 'push',
+            pendingWaitMs: Number(env.ECOCASH_PENDING_WAIT_MS) >= 0 && env.ECOCASH_PENDING_WAIT_MS ? Number(env.ECOCASH_PENDING_WAIT_MS) : 20_000,
+            verifyPins: env.ECOCASH_VERIFY_PINS !== 'false',
+            callbackSecret: secret,
+          }
+        })()
+      : null,
+    etlSocieties: env.ETL_SOCIETIES_URL?.trim()
+      ? {
+          url: env.ETL_SOCIETIES_URL.trim(),
+          header: env.ETL_SOCIETIES_HEADER?.trim() || null,
+          key: env.ETL_SOCIETIES_KEY?.trim() || null,
+          timeoutMs: Number(env.ETL_SOCIETIES_TIMEOUT_MS) > 0 ? Number(env.ETL_SOCIETIES_TIMEOUT_MS) : 20_000,
+          refPrefix: env.ETL_SOCIETIES_REF_PREFIX?.trim() || 'EcoSuperPAY',
+          approveStatus: env.ETL_SOCIETIES_APPROVE_STATUS?.trim() || '1',
+          rejectStatus: env.ETL_SOCIETIES_REJECT_STATUS?.trim() || '2',
+          approvalPin: env.ETL_SOCIETIES_APPROVAL_PIN === 'ecocash' ? 'ecocash' : 'mekhatlo',
+          // The proxy's live system is production: payments, payouts and member changes only when switched on.
+          allowWrites: env.ETL_SOCIETIES_ALLOW_WRITES === 'true',
+        }
+      : null,
+    googlePlay: env.GOOGLE_PLAY_KEY_FILE?.trim() && env.GOOGLE_PLAY_REPORTS_BUCKET?.trim()
+      ? { keyFile: env.GOOGLE_PLAY_KEY_FILE.trim(), bucket: env.GOOGLE_PLAY_REPORTS_BUCKET.trim(), packages: appMap(env.GOOGLE_PLAY_PACKAGES, DEFAULT_PACKAGES) }
+      : null,
+    appStore: env.APP_STORE_KEY_ID?.trim() && env.APP_STORE_ISSUER_ID?.trim() && env.APP_STORE_KEY_FILE?.trim() && env.APP_STORE_VENDOR_NUMBER?.trim()
+      ? {
+          keyId: env.APP_STORE_KEY_ID.trim(),
+          issuerId: env.APP_STORE_ISSUER_ID.trim(),
+          keyFile: env.APP_STORE_KEY_FILE.trim(),
+          vendorNumber: env.APP_STORE_VENDOR_NUMBER.trim(),
+          appleIds: appMap(env.APP_STORE_APPLE_IDS, {}),
         }
       : null,
     rateLimit: env.RATE_LIMIT !== 'false',

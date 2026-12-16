@@ -44,6 +44,8 @@ export interface SocietyRow {
   approvals_required: number
   created_at: Date
   balance_cents: number
+  /** Set when the society lives in ETL's Mekhatlo system. */
+  etl_number?: string | null
 }
 
 interface TransferRow {

@@ -183,7 +183,7 @@ function Decisions() {
           value={model || 'all'}
           onChange={(v) => { setModel(v === 'all' ? '' : (v as AiModelKey)); setPage(1) }}
           options={[
-            ...(['fraud_score', 'aml_surveillance', 'case_summary'] as AiModelKey[]).map((k) => ({ value: k, label: AI_MODEL_INFO[k].title, count: counts[`model:${k}`] ?? 0 })),
+            ...(['fraud_score', 'aml_surveillance', 'case_summary', 'claim_check', 'lapse_prevention', 'loan_score'] as AiModelKey[]).map((k) => ({ value: k, label: AI_MODEL_INFO[k].title, count: counts[`model:${k}`] ?? 0 })),
             { value: 'all', label: 'All', count: counts['model:all'] },
           ]}
         />

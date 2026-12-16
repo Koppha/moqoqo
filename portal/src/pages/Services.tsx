@@ -370,7 +370,7 @@ function FieldEditor({ field: f, index, count, onChange, onMove, onRemove }: {
                 }} /> {n === 'econet' ? 'Econet (6x)' : 'Vodacom (5x)'}
             </label>
           ))}
-          <label className="check"><input type="checkbox" checked={!!f.ownNumber} onChange={(e) => set('ownNumber', e.target.checked || undefined)} /> Offer “My number”</label>
+          <label className="check"><input type="checkbox" checked={!!f.ownNumber} onChange={(e) => set('ownNumber', e.target.checked || undefined)} /> Offer “Self” (the customer’s own number)</label>
         </div>
       )}
       {f.type === 'select' && (

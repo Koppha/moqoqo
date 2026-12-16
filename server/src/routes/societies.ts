@@ -30,6 +30,9 @@ import {
 } from '../services/societyApplications'
 import { askForLoan, decideLoan, decideLoanTerms, repayLoan, setLoanSettings, societyLoans } from '../services/societyLoans'
 import { audit } from './admin'
+import {
+  etlAddMember, etlContribute, etlCreateTransfer, etlDecideTransfer, etlMySocieties, etlRemindUnpaid, etlRemoveMember, etlSocietyDetail,
+} from '../services/societiesEtl'
 
 const zKind = z.enum(['society', 'motselo', 'burial'])
 
@@ -39,35 +42,42 @@ export async function societyRoutes(app: FastifyInstance, ctx: Ctx) {
   const auth = { preHandler: authUser(ctx) }
   const idParam = (p: unknown) => parse(z.object({ id: zId }), p).id
 
-  app.get('/v1/societies', auth, async (req) => mySocieties(ctx.db, req.user))
-  app.get('/v1/societies/:id', auth, async (req) => requireMemberDetail(ctx.db, req.user, idParam(req.params)))
+  // With ETL_SOCIETIES_URL set, Mekhatlo is served from ETL's societies system; otherwise from this server.
+  const etlApi = ctx.etlSocieties ?? null
+
+  app.get('/v1/societies', auth, async (req) => (etlApi ? etlMySocieties(ctx, etlApi, req.user) : mySocieties(ctx.db, req.user)))
+  app.get('/v1/societies/:id', auth, async (req) =>
+    etlApi ? etlSocietyDetail(ctx, etlApi, req.user, idParam(req.params)) : requireMemberDetail(ctx.db, req.user, idParam(req.params)))
 
   app.post('/v1/societies/:id/members', auth, async (req) => {
     const body = parse(z.object({ to: zTo, role: z.enum(['member', 'signatory']).optional() }), req.body)
-    return addMember(ctx, req.user, idParam(req.params), body)
+    return etlApi ? etlAddMember(ctx, etlApi, req.user, idParam(req.params), body) : addMember(ctx, req.user, idParam(req.params), body)
   })
   app.delete('/v1/societies/:id/members/:userId', auth, async (req) => {
     const { id, userId } = parse(z.object({ id: zId, userId: zId }), req.params)
-    return removeMember(ctx, req.user, id, userId)
+    return etlApi ? etlRemoveMember(ctx, etlApi, req.user, id, userId) : removeMember(ctx, req.user, id, userId)
   })
 
-  app.post('/v1/societies/:id/remind', auth, async (req) => remindUnpaid(ctx, req.user, idParam(req.params)))
+  app.post('/v1/societies/:id/remind', auth, async (req) => (etlApi ? etlRemindUnpaid(ctx, etlApi, req.user, idParam(req.params)) : remindUnpaid(ctx, req.user, idParam(req.params))))
 
   app.post('/v1/societies/:id/contributions', auth, async (req) => {
     const body = parse(z.object({ amount: zAmount, pin: zPin, note: z.string().max(200).optional() }), req.body)
-    return contribute(ctx, req.user, idParam(req.params), body)
+    return etlApi ? etlContribute(ctx, etlApi, req.user, idParam(req.params), body) : contribute(ctx, req.user, idParam(req.params), body)
   })
 
   app.post('/v1/societies/:id/transfers', auth, async (req, reply) => {
     const body = parse(z.object({ to: zTo, amount: zAmount, note: z.string().max(200).optional(), pin: zPin, clientId: zClientId }), req.body)
     reply.code(201)
-    return createTransfer(ctx, req.user, idParam(req.params), body)
+    return etlApi ? etlCreateTransfer(ctx, etlApi, req.user, idParam(req.params), body) : createTransfer(ctx, req.user, idParam(req.params), body)
   })
 
   for (const action of ['approve', 'reject'] as const) {
     app.post(`/v1/society-transfers/:id/${action}`, auth, async (req) => {
       const { pin } = parse(z.object({ pin: zPin }), req.body)
-      return decideTransfer(ctx, req.user, idParam(req.params), action === 'approve', pin)
+      const id = idParam(req.params)
+      return etlApi && id.startsWith('etl-')
+        ? etlDecideTransfer(ctx, etlApi, req.user, id, action === 'approve', pin)
+        : decideTransfer(ctx, req.user, id, action === 'approve', pin)
     })
   }
 

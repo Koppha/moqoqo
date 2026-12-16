@@ -307,6 +307,8 @@ async function loanById(q: Queryable, me: UserRow, id: string): Promise<SocietyL
 }
 
 async function payOut(ctx: Ctx, q: Queryable, out: Out, s: SocietyRow, l: LoanRow) {
+  // The money of a society in ETL's Mekhatlo system is in ETL's merchant account, not here.
+  if (s.etl_number) throw new AppError('CONFLICT', 'Loans for this society aren’t connected to Mekhatlo yet. Pay it out as a payout instead')
   if (Number(l.amount_cents) > s.balance_cents) throw new AppError('INSUFFICIENT_FUNDS', `The society has only ${formatM(s.balance_cents)}`)
   const result = await ctx.ledger.transfer(q, {
     kind: 'send',

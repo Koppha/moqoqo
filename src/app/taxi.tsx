@@ -1,67 +1,173 @@
 import * as Haptics from 'expo-haptics'
-import { useState } from 'react'
-import { Animated, StyleSheet, Text, View } from 'react-native'
-import { Button, Header, Pill, Screen } from '../components/ui'
-import { useT } from '../i18n'
-import { fmt } from '../lib/format'
+import * as SecureStore from 'expo-secure-store'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { Animated, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { QrCode } from '../components/QrCode'
+import { Avatar, Button, Header, Pill, Screen } from '../components/ui'
 import { useLightStatusBar } from '../components/useLightStatusBar'
+import { useT } from '../i18n'
+import { fmt, maskMsisdn } from '../lib/format'
+import { useAppState } from '../state/AppState'
+import { useDialogs } from '../state/Dialogs'
 import { useMoqoqo } from '../state/useMoqoqo'
 import { colors, radius } from '../theme'
 
-const FARES = [12, 15, 18, 25]
+const KEY = 'sell_mode_v1'
+const DEFAULT_AMOUNTS = [12, 15, 18, 25]
+const MAX_AMOUNTS = 6
+/** Money that comes in from a customer: scanned QR, sent in a chat or tapped. */
+const INCOMING = new Set(['send', 'qr', 'tap', 'request', 'merchant'])
 
-/** Driver side of tap to pay: the phone acts as a SoftPOS terminal. Always dark for sun and night use. */
+interface Saved { amounts: number[]; label: string; shiftStart: string }
+
+function load(): Saved {
+  const today = new Date()
+  today.setHours(0, 0, 0, 0)
+  const fallback: Saved = { amounts: DEFAULT_AMOUNTS, label: '', shiftStart: today.toISOString() }
+  try {
+    const raw = Platform.OS === 'web' ? globalThis.localStorage?.getItem(KEY) : SecureStore.getItem(KEY)
+    const s = raw ? (JSON.parse(raw) as Partial<Saved>) : {}
+    // A shift from an earlier day starts again today.
+    const shiftStart = s.shiftStart && new Date(s.shiftStart) >= today ? s.shiftStart : fallback.shiftStart
+    return { amounts: s.amounts?.length ? s.amounts : fallback.amounts, label: s.label ?? '', shiftStart }
+  } catch {
+    return fallback
+  }
+}
+function store(s: Saved) {
+  const v = JSON.stringify(s)
+  if (Platform.OS === 'web') globalThis.localStorage?.setItem(KEY, v)
+  else SecureStore.setItemAsync(KEY, v).catch(() => {})
+}
+
+/**
+ * Taxi mode, for taxis and anyone selling without a registered business (a stall, a hairdresser): pick the amount
+ * (quick amounts, any other amount, or let the customer type it) and show your Receive QR; customers scan it with
+ * EcoCash Super App and pay. Payments that arrive this shift show at once. Always dark for sun and night use.
+ */
 export default function TaxiMode() {
-  const { state, dispatch, toast } = useMoqoqo()
-  const tx = state.taxi
   const t = useT()
+  const x = t.taxi
+  const { state } = useAppState()
+  const { askAmount } = useDialogs()
+  const { toast } = useMoqoqo()
   useLightStatusBar()
+  const [saved, setSaved] = useState(load)
+  const [amount, setAmount] = useState<number | null>(saved.amounts[0] ?? null)
+  const [editingLabel, setEditingLabel] = useState(false)
   const [flash] = useState(() => new Animated.Value(0))
+  const me = state.me
 
-  // In production these taps arrive from the SoftPOS NFC reader, not a button.
-  const passengerTap = () => {
-    dispatch({ type: 'taxiTap' })
-    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
-    flash.setValue(1)
-    Animated.timing(flash, { toValue: 0, duration: 600, useNativeDriver: false }).start()
+  const update = (next: Partial<Saved>) => {
+    const s = { ...saved, ...next }
+    setSaved(s)
+    store(s)
   }
 
+  // Payments received since the shift started, newest first (the list updates live from the server).
+  const received = useMemo(
+    () => state.transactions.filter((tx) => tx.amount > 0 && INCOMING.has(tx.kind) && tx.createdAt >= saved.shiftStart),
+    [state.transactions, saved.shiftStart],
+  )
+  const total = received.reduce((sum, tx) => sum + tx.amount, 0)
+
+  // A new payment while the screen is open: buzz and flash.
+  const seen = useRef<string | null>(received[0]?.id ?? null)
+  useEffect(() => {
+    const newest = received[0]?.id ?? null
+    if (newest && newest !== seen.current) {
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success)
+      flash.setValue(1)
+      Animated.timing(flash, { toValue: 0, duration: 900, useNativeDriver: false }).start()
+    }
+    seen.current = newest
+  }, [received, flash])
+
+  if (!me) return null
+  const qr = `moqoqo://pay?u=${encodeURIComponent(me.id)}${amount ? `&a=${amount}` : ''}`
+
+  const other = async () => {
+    const a = await askAmount({ title: x.otherTitle, balance: state.balance, recipient: { name: me.name, subtitle: maskMsisdn(me.msisdn) }, confirmLabel: x.useAmount })
+    if (!a) return
+    setAmount(a)
+    // Kept as a quick amount, most recent first.
+    if (!saved.amounts.includes(a)) update({ amounts: [a, ...saved.amounts].slice(0, MAX_AMOUNTS) })
+  }
+  const remove = (a: number) => {
+    const amounts = saved.amounts.filter((v) => v !== a)
+    update({ amounts })
+    if (amount === a) setAmount(amounts[0] ?? null)
+  }
+  const endShift = () => {
+    toast(x.shiftSummary(received.length, fmt(total)))
+    update({ shiftStart: new Date().toISOString() })
+  }
+
+  const chip = (on: boolean, text: string, onPress: () => void, onLongPress?: () => void, key?: string | number) => (
+    <Pressable key={key} accessibilityRole="button" accessibilityState={{ selected: on }} accessibilityHint={onLongPress ? x.removeHint : undefined}
+      onPress={onPress} onLongPress={onLongPress} style={[s.chip, on && s.chipOn]}>
+      <Text style={[s.chipText, on && s.chipTextOn]}>{text}</Text>
+    </Pressable>
+  )
+
   return (
-    <Screen dark scroll={false}>
-      <Header dark title={t.taxi.title} right={<Pill label={t.taxi.online} />} />
-      <View style={{ flex: 1, padding: 16 }}>
-        <Text style={x.route}>{t.taxi.route('Maseru CBD → Roma')}</Text>
-        <Text style={x.fare}>M{tx.fare}</Text>
-        <Animated.View style={[x.ready, { backgroundColor: flash.interpolate({ inputRange: [0, 1], outputRange: ['rgba(60,207,134,0)', 'rgba(60,207,134,1)'] }) }]}>
-          <Text style={x.readyText}>{t.taxi.ready}</Text>
-        </Animated.View>
-        <View style={x.stats}>
-          <View style={x.statsRow}>
-            <View><Text style={x.n}>{tx.taps}</Text><Text style={x.lbl}>{t.taxi.tapsToday}</Text></View>
-            <View style={{ alignItems: 'flex-end' }}><Text style={x.n}>{fmt(tx.total)}</Text><Text style={x.lbl}>{t.taxi.earnedToday}</Text></View>
+    <Screen dark>
+      <Header dark title={x.title} right={<Pill label={x.online} />} />
+      {editingLabel ? (
+        <TextInput style={s.labelInput} value={saved.label} onChangeText={(v) => update({ label: v.slice(0, 40) })} onBlur={() => setEditingLabel(false)} autoFocus
+          placeholder={x.labelPh} placeholderTextColor={colors.heroMuted} accessibilityLabel={x.labelPh} returnKeyType="done" onSubmitEditing={() => setEditingLabel(false)} />
+      ) : (
+        <Pressable accessibilityRole="button" onPress={() => setEditingLabel(true)}>
+          <Text style={s.label}>{saved.label || x.labelPh} ✎</Text>
+        </Pressable>
+      )}
+
+      <Text style={s.amount}>{amount ? fmt(amount) : x.anyAmount}</Text>
+      <Animated.View style={[s.qrCard, { borderColor: flash.interpolate({ inputRange: [0, 1], outputRange: ['#ffffff', '#3CCF86'] }) }]}>
+        <QrCode value={qr} size={220} level="H" label={x.qrLabel} center={<View style={s.avatarFrame}><Avatar name={me.name} size={40} photo={me.photo} /></View>} />
+        <Text style={s.scan}>{amount ? x.scanToPay(fmt(amount)) : x.scanAny}</Text>
+      </Animated.View>
+
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chips}>
+        {saved.amounts.map((a) => chip(amount === a, `M${a}`, () => setAmount(a), () => remove(a), a))}
+        {chip(false, x.other, other)}
+        {chip(amount === null, x.anyAmount, () => setAmount(null))}
+      </ScrollView>
+
+      <View style={s.stats}>
+        <View style={s.statsRow}>
+          <View><Text style={s.n}>{received.length}</Text><Text style={s.lbl}>{x.paymentsShift}</Text></View>
+          <View style={{ alignItems: 'flex-end' }}><Text style={s.n}>{fmt(total)}</Text><Text style={s.lbl}>{x.receivedShift}</Text></View>
+        </View>
+        {received.length === 0 ? <Text style={[s.lbl, { marginTop: 10 }]}>{x.noneYet}</Text> : (
+          <View style={s.recent}>
+            {received.slice(0, 6).map((tx) => (
+              <Text key={tx.id} style={s.recentRow} numberOfLines={1}>✓ {fmt(tx.amount)} · {tx.counterpartyName} · {new Date(tx.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</Text>
+            ))}
           </View>
-          <View style={x.recent}>{tx.recent.map((r, i) => <Text key={i} style={x.chip}>✓ M{r}</Text>)}</View>
-        </View>
-        <View style={{ flex: 1 }} />
-        <Button label={t.taxi.passengerTaps} icon="hand-left" variant="success" onPress={passengerTap} />
-        <View style={{ flexDirection: 'row', gap: 10 }}>
-          <Button label={t.taxi.changeFare} variant="dark" style={{ flex: 1 }} onPress={() => dispatch({ type: 'taxiFare', fare: FARES[(FARES.indexOf(tx.fare) + 1) % FARES.length] })} />
-          <Button label={t.taxi.endShift} variant="dark" style={{ flex: 1 }} onPress={() => toast(t.taxi.shiftEnded)} />
-        </View>
+        )}
       </View>
+      <Button label={x.endShift} variant="dark" onPress={endShift} />
     </Screen>
   )
 }
 
-const x = StyleSheet.create({
-  route: { textAlign: 'center', color: colors.heroMuted, fontSize: 14 },
-  fare: { textAlign: 'center', color: '#fff', fontSize: 64, fontWeight: '800', marginTop: 8 },
-  ready: { alignSelf: 'center', borderRadius: radius.pill, paddingHorizontal: 18, paddingVertical: 6 },
-  readyText: { color: '#3CCF86', fontWeight: '700', fontSize: 16 },
-  stats: { backgroundColor: '#1C1D25', borderRadius: radius.lg, padding: 16, marginTop: 24 },
+const s = StyleSheet.create({
+  label: { textAlign: 'center', color: colors.heroMuted, fontSize: 14 },
+  labelInput: { alignSelf: 'center', minWidth: 220, textAlign: 'center', color: '#fff', fontSize: 15, borderBottomWidth: 1, borderBottomColor: colors.heroMuted, paddingVertical: 4 },
+  amount: { textAlign: 'center', color: '#fff', fontSize: 52, fontWeight: '800', marginTop: 6 },
+  qrCard: { alignSelf: 'center', alignItems: 'center', backgroundColor: '#fff', borderRadius: radius.xl, padding: 16, borderWidth: 4, marginTop: 8 },
+  avatarFrame: { backgroundColor: '#fff', borderRadius: 26, padding: 3 },
+  scan: { color: '#14151A', fontSize: 14, fontWeight: '600', marginTop: 10 },
+  chips: { gap: 8, paddingVertical: 16 },
+  chip: { paddingHorizontal: 16, paddingVertical: 10, borderRadius: radius.pill, backgroundColor: '#1C1D25', borderWidth: 1, borderColor: '#2A2C36' },
+  chipOn: { backgroundColor: '#3CCF86', borderColor: '#3CCF86' },
+  chipText: { color: '#fff', fontWeight: '700', fontSize: 15 },
+  chipTextOn: { color: '#0E0F14' },
+  stats: { backgroundColor: '#1C1D25', borderRadius: radius.lg, padding: 16 },
   statsRow: { flexDirection: 'row', justifyContent: 'space-between' },
   n: { color: '#fff', fontSize: 24, fontWeight: '800' },
   lbl: { color: colors.heroMuted, fontSize: 12.5 },
-  recent: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 12 },
-  chip: { backgroundColor: '#12352A', color: '#3CCF86', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 2, fontSize: 12.5, overflow: 'hidden' },
+  recent: { gap: 4, marginTop: 12 },
+  recentRow: { color: '#3CCF86', fontSize: 13 },
 })

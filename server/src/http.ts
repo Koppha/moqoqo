@@ -1,9 +1,10 @@
 import type { FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
-import type { AppKind, AdminRole } from '../../shared/api'
+import { ECOSURE_STAFF_PATHS, type AppKind, type AdminRole } from '../../shared/api'
 import type { Ctx } from './context'
 import { AppError, forbidden } from './errors'
 import { hashToken, newToken } from './lib/crypto'
+import { recordActivity } from './services/appAnalytics'
 import { logAuthEvent } from './services/authLog'
 import { assessAndLearn, contextFromHeaders, rememberRisk, type ContextRisk } from './services/deviceContext'
 import { deviceSecurity } from './services/maintenance'
@@ -17,6 +18,7 @@ export interface AdminRow {
   password_hash: string
   password_salt: string
   created_at: Date
+  disabled_at?: Date | null
 }
 
 declare module 'fastify' {
@@ -121,6 +123,8 @@ export const authUser = (ctx: Ctx) => async (req: FastifyRequest) => {
   req.tokenHash = tokenHash
   req.boundDeviceId = boundDeviceId
   req.sessionApp = app
+  // Daily active people, per app (App analytics): once per person, app and day.
+  recordActivity(ctx, user.id, app, boundDeviceId)
 }
 
 export const requireRole = (...roles: UserRow['role'][]) => async (req: FastifyRequest) => {
@@ -158,7 +162,7 @@ export const authAdmin = (ctx: Ctx) => async (req: FastifyRequest) => {
      FROM admin_sessions s JOIN admins a ON a.id = s.admin_id WHERE s.token_hash = $1`,
     [tokenHash],
   )
-  if (!admin) throw new AppError('UNAUTHORIZED', 'Your session has ended. Please sign in again')
+  if (!admin || admin.disabled_at) throw new AppError('UNAUTHORIZED', 'Your session has ended. Please sign in again')
   // Staff: the same minutes without use, and at most one working day (12 hours) per sign-in.
   const policy = await deviceSecurity(ctx.db)
   if (Number(admin.idle_min) > policy.idleMinutes || Number(admin.age_hours) > ADMIN_SESSION_HOURS) {
@@ -168,6 +172,12 @@ export const authAdmin = (ctx: Ctx) => async (req: FastifyRequest) => {
   await ctx.db.query(`UPDATE admin_sessions SET last_used_at = now() WHERE token_hash = $1 AND last_used_at < now() - interval '15 seconds'`, [tokenHash])
   req.admin = admin
   req.tokenHash = tokenHash
+  // EcoSure staff work on EcoSure only: every other staff route is refused, reads included.
+  if (admin.role === 'ecosure') {
+    const path = req.url.split('?')[0]
+    if (!ECOSURE_STAFF_PATHS.some((p) => path === p || path.startsWith(`${p}/`))) throw forbidden('EcoSure staff accounts can only use EcoSure')
+    return
+  }
   // Support staff are read-only: every non-GET admin route is a write.
   if (admin.role !== 'admin' && req.method !== 'GET' && !req.url.startsWith('/admin/v1/logout')) {
     throw forbidden('Support accounts are read-only')

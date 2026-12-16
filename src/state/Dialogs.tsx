@@ -17,7 +17,8 @@ export interface Recipient { name: string; subtitle: string; icon?: IconName; co
 /** `initial`: pre-filled amount (e.g. prepared by the EcoCash Assistant); the user can still change it. */
 interface AmountOpts { title: string; balance: number; recipient: Recipient; confirmLabel?: string; quick?: number[]; initial?: number }
 /** No `amount` when confirming something other than a payment (e.g. showing the payment code). */
-interface PinOpts { label: string; amount?: number }
+/** title: another PIN than the EcoCash one (e.g. the Mekhatlo PIN); noBiometrics: a fingerprint can't stand in for it. */
+interface PinOpts { label: string; amount?: number; title?: string; noBiometrics?: boolean }
 
 type Open =
   | { kind: 'amount'; opts: AmountOpts; resolve: (v: number | null) => void }
@@ -132,11 +133,11 @@ function PinScreen({ opts, onDone }: { opts: PinOpts; onDone: (v: string | null)
     if (token) onDone(token)
   }
   return (
-    <DialogFrame title={t.dialogs.enterPin} onClose={() => onDone(null)} footer={<Text style={d.demo}>{t.dialogs.pinDemo}</Text>}>
+    <DialogFrame title={opts.title ?? t.dialogs.enterPin} onClose={() => onDone(null)} footer={opts.title ? undefined : <Text style={d.demo}>{t.dialogs.pinDemo}</Text>}>
       <View style={d.lock}><Icon name="lock-closed" size={26} color={colors.primary} /></View>
       <Text style={d.pinLabel}>{opts.label}</Text>
       {opts.amount !== undefined && <Text style={d.pinAmount}>{fmt(opts.amount)}</Text>}
-      <PinEntry onComplete={finish} onBiometrics={payBio ? bio : undefined} />
+      <PinEntry onComplete={finish} onBiometrics={payBio && !opts.noBiometrics ? bio : undefined} />
     </DialogFrame>
   )
 }

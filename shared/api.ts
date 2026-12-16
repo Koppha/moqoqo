@@ -471,7 +471,8 @@ export interface Transaction {
    * atm: money set aside for a cardless ATM withdrawal. atm_refund: it came back (expired or cancelled before the cash came out).
    */
   kind: 'send' | 'mpho' | 'request' | 'bill' | 'merchant' | 'tap' | 'qr' | 'cashin' | 'cashout' | 'float' | 'register' | 'ecosure' | 'claim'
-    | 'topup' | 'withdraw' | 'fee' | 'service' | 'atm' | 'atm_refund'
+    | 'topup' | 'withdraw' | 'fee' | 'service' | 'atm' | 'atm_refund' | 'loan' | 'loan_repay' | 'loyalty'
+    | 'market' | 'market_payout' | 'market_refund' | 'market_fee'
   /** Signed from the viewer's side: negative = money out. */
   amount: number
   counterpartyName: string
@@ -957,6 +958,10 @@ export interface SocietyDetail extends SocietySummary {
   transfers: SocietyTransfer[]
   /** Money in and out of the society wallet, newest first (amount > 0 = in). */
   recent: { id: string; reference: string; amount: number; label: string; who: string; at: string }[]
+  /** etl: the society lives in ETL's Mekhatlo system (balances, members and payouts come from there). */
+  source?: 'etl'
+  /** Which PIN approving a payout takes: the Mekhatlo PIN ETL's system keeps, or the EcoCash PIN. */
+  approvalPin?: 'mekhatlo' | 'ecocash'
 }
 /** POST /v1/societies/:id/members (signatory) → SocietyDetail. `to` is a wallet number or @username. */
 export interface AddSocietyMemberBody { to: string; role?: SocietyRole }
@@ -1402,6 +1407,34 @@ export interface EsSponsorBody { msisdn: string }
 // POST /claims/:id/decision                      → EsClaim  (EsClaimDecisionBody; approve pays out, posts to the EcoSure chat)
 // GET  /quotes?status=&page=&pageSize=           → Page<EsQuote & { contactName?: string; msisdn?: string; answers: Record<string, string> }>
 // POST /quotes/:reference/price { monthlyPremium } → EsQuote (status priced; customer told in the EcoSure chat)
+/**
+ * The automatic claim check (AI model claim_check): Claude reads the documents, the server compares them with the policy
+ * and looks for fraud signals. Staff decide; this only informs them. Shown on admin claims when the model is active.
+ * POST /admin/v1/ecosure/claims/:id/check runs it again → AdminEsClaim.
+ */
+export interface EsClaimFinding { level: 'info' | 'warn' | 'alert'; text: string }
+export interface EsClaimDocumentReading {
+  label: string
+  readable: boolean
+  kind?: string
+  name?: string
+  idNumber?: string
+  dateOfBirth?: string
+  dateOfDeath?: string
+  certificateNumber?: string
+  note?: string
+}
+export interface EsClaimCheck {
+  status: 'running' | 'done' | 'failed'
+  /** clear: nothing found. review: something to look at. concern: a strong sign something is wrong. */
+  outcome?: 'clear' | 'review' | 'concern'
+  findings: EsClaimFinding[]
+  /** What Claude read from each document; empty when the documents couldn't be read (no Claude key). */
+  documents: EsClaimDocumentReading[]
+  checkedAt: string
+  error?: string
+}
+
 export interface EsClaimDecisionBody {
   action: 'verify_documents' | 'start_assessment' | 'approve' | 'reject' | 'request_info'
   payout?: number // approve
@@ -1843,6 +1876,56 @@ export interface HomeContent { layout: HomeLayout; offers: Offer[] }
  */
 export interface BroadcastBody { text: LocalizedText; audience: Audience; sms: boolean }
 export interface Broadcast { id: string; text: LocalizedText; audience: Audience; sms: boolean; recipients: number; sentBy: string; createdAt: string }
+// ---------- Adverts (portal › Adverts) ----------
+//
+// Picture banners from advertisers, shown on Home, the Services tab or News & offers. Views, hits and unique hits are
+// counted: a hit is a tap in the app or an open of the advert's share link (/go/<code>); unique hits count each
+// person (app) or browser (link) once.
+
+export type AdvertPlacement = 'home' | 'services' | 'news'
+export const ADVERT_PLACEMENTS: AdvertPlacement[] = ['home', 'services', 'news']
+
+export interface Advert {
+  id: string
+  /** Share link code: <server>/go/<code>. */
+  code: string
+  /** Internal name, e.g. "Vodashop December". */
+  name: string
+  advertiser: string
+  /** Uploaded banner picture (asset path), shown full width (about 3:1). */
+  image: string
+  /** Read out by screen readers. */
+  alt: string
+  /** Where tapping it (or opening its link) goes. */
+  target: OfferTarget | null
+  placements: AdvertPlacement[]
+  audience: Audience
+  startsAt: string
+  endsAt: string | null
+  sort: number
+  enabled: boolean
+}
+export type AdvertBody = Omit<Advert, 'id' | 'code'>
+
+export interface AdvertStats {
+  views: number
+  uniqueViews: number
+  /** Taps in the app plus share link opens. */
+  hits: number
+  uniqueHits: number
+  appHits: number
+  linkHits: number
+}
+export interface AdvertWithStats extends Advert { stats: AdvertStats }
+export interface AdvertDay extends AdvertStats { day: string }
+/** GET /admin/v1/adverts/:id/stats?days=30 */
+export interface AdvertReport { advert: Advert; totals: AdvertStats; days: AdvertDay[] }
+
+/** GET /v1/adverts?placement=home → AppAdvert[]. GET /v1/adverts/:id → AppAdvert (from a share link). */
+export interface AppAdvert { id: string; advertiser: string; image: string; alt: string; target: OfferTarget | null }
+/** POST /v1/adverts/events: what the app saw and tapped. → 204 */
+export interface AdvertEventsBody { events: { id: string; kind: 'view' | 'tap' }[] }
+
 /** POST /admin/v1/broadcasts → Broadcast. GET /admin/v1/broadcasts → Broadcast[]. Offers: GET/POST /admin/v1/offers, PUT/DELETE /admin/v1/offers/:id. Layout: GET/PUT /admin/v1/home-layout. */
 
 // ---------- KYC tiers and limits ----------
@@ -1897,7 +1980,7 @@ export interface AtmWithdrawal {
 /** POST /v1/atm/withdrawals → AtmWithdrawal (with code). PIN always. */
 export interface AtmWithdrawalBody { amount: number; pin: string; clientId: string }
 /** GET /v1/atm/withdrawals → AtmWithdrawal[] (newest first). POST /v1/atm/withdrawals/:id/cancel → AtmWithdrawal (money back). */
-/** POST /admin/v1/atm/redeem (ATM simulator; the real ATM switch will call a partner endpoint) → AtmWithdrawal */
+/** What a partner bank's ATM switch sends to pay out (number + code + amount); the partner endpoint comes when a bank connects. */
 export interface AtmRedeemBody { msisdn: string; code: string; amount: number; atm: string }
 
 // ---------- app config & maintenance ----------
@@ -2026,8 +2109,20 @@ export type ClientEvent = { type: 'ping' } | { type: 'state'; active: boolean }
 
 // ---------- admin portal: /admin/v1 ----------
 
-export type AdminRole = 'admin' | 'support' // support: read-only
+/** admin: everything. support: read-only. ecosure: EcoSure staff, who see and work on EcoSure only. */
+export type AdminRole = 'admin' | 'support' | 'ecosure'
+export const ADMIN_ROLE_LABEL: Record<AdminRole, string> = { admin: 'Administrator', support: 'Support (read only)', ecosure: 'EcoSure staff' }
+/** Portal paths an EcoSure staff account may use; the server refuses every other staff route. */
+export const ECOSURE_STAFF_PATHS = ['/admin/v1/ecosure', '/admin/v1/me', '/admin/v1/logout'] as const
 export interface Admin { id: string; email: string; name: string; role: AdminRole }
+/**
+ * Portal › Staff accounts (admins only). GET /admin/v1/staff → StaffAccount[]. POST /admin/v1/staff StaffCreateBody →
+ * StaffCreated (the password is shown once). POST /admin/v1/staff/:id/reset-password → StaffCreated.
+ * POST /admin/v1/staff/:id/disable → StaffAccount[] (signed out at once; can't sign in again).
+ */
+export interface StaffAccount extends Admin { createdAt: string; lastSignInAt: string | null; disabledAt: string | null }
+export interface StaffCreateBody { email: string; name: string; role: AdminRole }
+export interface StaffCreated { account: StaffAccount; password: string }
 
 /** POST /admin/v1/login */
 export interface AdminLoginBody { email: string; password: string }
@@ -2271,7 +2366,7 @@ export interface ScoreReason { feature: ScoreFeature | SurveillanceKey; points: 
 // safely; "active" acts. Every decision is logged with its reasons and joined to the human review outcome, which
 // measures how often each model is right.
 
-export type AiModelKey = 'fraud_score' | 'aml_surveillance' | 'case_summary' | 'assistant'
+export type AiModelKey = 'fraud_score' | 'aml_surveillance' | 'case_summary' | 'claim_check' | 'lapse_prevention' | 'loan_score' | 'assistant'
 export type AiModelMode = 'off' | 'shadow' | 'active'
 export type AiOutcome = 'allow' | 'flag' | 'block' | 'info'
 export interface AiParamInfo { label: string; hint?: string; min: number; max: number; step?: number }
@@ -2332,6 +2427,48 @@ export const AI_MODEL_INFO: Record<AiModelKey, AiModelInfo> = {
     limitations: 'Can misread patterns or miss context. Never use it as the reason for an outcome without checking the payments.',
     modes: ['off', 'active'],
     params: {},
+  },
+  claim_check: {
+    title: 'EcoSure claims checker (Claude)',
+    kind: 'llm',
+    purpose: 'Reads the documents sent with each EcoSure funeral claim and checks them against the policy, so staff see what matches and what needs a closer look before they verify a claim.',
+    decides: 'Nothing. It writes findings for staff (clear, review or concern); staff verify, approve or reject every claim.',
+    humanOversight: 'Findings show in Portal › EcoSure › Claims next to the documents, labelled as automatic. Staff can run the check again. In shadow mode it runs but staff don’t see it (only the decision log).',
+    dataUsed: 'The claim documents (death certificate, ID, burial order and the like) are sent to Claude to read names, ID numbers and dates. The comparison with the policy (member, dates, waiting period) and the fraud signals (repeated documents or certificate numbers, recent members, SIM swaps) are done on the server; policy details are not sent to Claude.',
+    limitations: 'Can misread poor photos or handwriting, and can’t tell whether a document is genuine. Waiting periods use the current package terms. Never reject a claim on its findings alone: check the document.',
+    modes: ['off', 'shadow', 'active'],
+    params: {
+      recentMemberDays: { label: 'Member added recently: days before the death', hint: 'A member added this close to the death is flagged for review.', min: 1, max: 365 },
+      simSwapDays: { label: 'SIM swap: days before the claim', hint: 'A SIM swap on the holder’s number this close to the claim is flagged.', min: 1, max: 90 },
+    },
+  },
+  lapse_prevention: {
+    title: 'EcoSure lapse prevention',
+    kind: 'rules',
+    purpose: 'Watches EcoSure premiums and messages the person who pays (the holder, or their sponsor) in the EcoSure chat before cover lapses: before the due date, in the grace period, and when it lapses.',
+    decides: 'Only when to send a reminder. It never takes money: paying always needs the customer’s PIN.',
+    humanOversight: 'Every reminder is in the decision log. Staff can switch it off or to shadow (reminders logged, not sent) here.',
+    dataUsed: 'The policy’s paid-up-to date and premium, the payer’s wallet balance (to say how much to top up), and whether a sponsor pays.',
+    limitations: 'Reminders are in English. Each stage is sent once per due date. Whether waiting periods restart after a lapse is still to be confirmed by the underwriter.',
+    modes: ['off', 'shadow', 'active'],
+    params: {
+      daysBefore: { label: 'Remind days before the due date', min: 1, max: 14 },
+      lastCallDays: { label: 'Last reminder days before the grace period ends', min: 1, max: 29 },
+    },
+  },
+  loan_score: {
+    title: 'Micro loans: wallet activity score',
+    kind: 'scoring',
+    purpose: 'Turns a borrower’s wallet activity (how long they’ve had the wallet, money coming in, how often they pay, KYC, past loans) into a suggested limit sent to the lending partner with their consent.',
+    decides: 'Only the limit offered in the app. The lending partner makes the credit decision on every loan.',
+    humanOversight: 'Every score is in the decision log with its reasons; the partner can decline any application; staff can switch it off or to shadow here, and set the largest limit.',
+    dataUsed: 'The borrower’s own payments of the last 90 days, wallet age, KYC tier and their micro loan history; only with their consent when applying.',
+    limitations: 'Points-based and explainable, but simple. New wallets get small limits. Weights and the largest limit are placeholders until the partner sets its policy.',
+    modes: ['off', 'shadow', 'active'],
+    params: {
+      maxLimit: { label: 'Largest limit (M)', hint: 'No offer goes above this.', min: 50, max: 50000 },
+      minScore: { label: 'Lowest score to get an offer', min: 0, max: 100 },
+    },
   },
   assistant: {
     title: 'EcoCash Assistant (Claude)',
@@ -2483,7 +2620,7 @@ export interface NewsBody { title: string; body: string }
 /** GET /admin/v1/notifications/providers → which channels have a real provider plugged in */
 // ---------- branding (portal) ----------
 
-export type AssetKind = 'logo' | 'app_icon' | 'service_icon' | 'banner' | 'profile_photo'
+export type AssetKind = 'logo' | 'app_icon' | 'service_icon' | 'banner' | 'profile_photo' | 'product_photo'
 /** POST /admin/v1/assets: upload a PNG or JPEG (base64). The app icon must be a square PNG of at least 512 px. → Asset */
 /** PUT /v1/me/photo → Me: a new profile picture (JPEG or PNG, square, up to 2 MB). DELETE /v1/me/photo → Me. */
 export interface ProfilePhotoBody { contentType: 'image/png' | 'image/jpeg'; base64: string }
@@ -2530,6 +2667,11 @@ export const MINI_APP_ICONS = [
   { id: 'home', name: 'Romela hae' },
   { id: 'agents', name: 'Agents' },
   { id: 'wool', name: 'Wool & mohair' },
+  { id: 'loans', name: 'Loans' },
+  { id: 'rewards', name: 'Rewards' },
+  { id: 'refer', name: 'Share & earn' },
+  { id: 'stopOrders', name: 'Stop orders' },
+  { id: 'market', name: 'Marketplace' },
 ] as const satisfies readonly { id: string; name: string; standalone?: boolean }[]
 export type MiniAppIconId = (typeof MINI_APP_ICONS)[number]['id']
 export const MINI_APP_ICON_IDS = MINI_APP_ICONS.map((a) => a.id) as MiniAppIconId[]
@@ -2698,19 +2840,33 @@ export interface SavedRecipient {
 }
 export interface SavedRecipientBody { msisdn: string; nickname?: string }
 
-export type StopOrderFrequency = 'monthly' | 'weekly'
+export type StopOrderFrequency = 'daily' | 'weekly' | 'monthly'
 export type StopOrderStatus = 'active' | 'paused' | 'ended'
+/** bill: a saved bill; send: a saved person; airtime / bundle: for an Econet number; merchant: a merchant by its code. */
+export type StopOrderKind = 'bill' | 'send' | 'airtime' | 'bundle' | 'merchant'
+export const STOP_ORDER_KINDS: StopOrderKind[] = ['bill', 'send', 'airtime', 'bundle', 'merchant']
+export const STOP_ORDER_FREQUENCIES: StopOrderFrequency[] = ['daily', 'weekly', 'monthly']
 
 export interface StopOrder {
   id: string
-  kind: 'bill' | 'send'
+  kind: StopOrderKind
   savedBillId?: string
   recipientId?: string
+  /** airtime / bundle: the number topped up (8 digits). */
+  phone?: string
+  /** bundle: its pricePlanCode (the amount is the bundle's price). */
+  pricePlanCode?: string
+  /** merchant: who is paid. */
+  merchant?: { code: string; name: string }
   /** What it pays, e.g. "LEC · Home" or "Mom (+266 62•• ••21)". */
   label: string
+  /** The person's own name for it ("Rent"); shown instead of the label when set. */
+  name?: string
+  /** Low funds warnings, in days before each payment (e.g. [7, 1]); empty = none. The person chooses. */
+  warnDays: number[]
   amount: number
   frequency: StopOrderFrequency
-  /** monthly: day of the month 1–28, or 0 for the last day. weekly: 0 Sunday … 6 Saturday. */
+  /** monthly: day of the month 1–28, or 0 for the last day. weekly: 0 Sunday … 6 Saturday. daily: 0. */
   day: number
   /** The next payment date (YYYY-MM-DD, Maseru). */
   nextRun: string
@@ -2726,10 +2882,23 @@ export interface StopOrder {
 }
 
 export interface StopOrderBody {
-  kind: 'bill' | 'send'
+  kind: StopOrderKind
+  /** Its name, e.g. "Rent" or "LEC for home" (up to 40 characters). */
+  name?: string
+  /** When to warn if the wallet is short, in days before (from LOW_FUNDS_WARN_CHOICES); [] = never; omitted = the portal's default. */
+  warnDays?: number[]
   savedBillId?: string
+  /** bill without a saved one: the biller ("lec" or "service:<id>", from options.billers) and the account; it is saved too. */
+  billTarget?: string
+  account?: string
   recipientId?: string
-  amount: number
+  /** send without a saved person: their number; they are saved too. */
+  msisdn?: string
+  phone?: string
+  pricePlanCode?: string
+  merchantCode?: string
+  /** Not needed for a bundle (its price is used). */
+  amount?: number
   frequency: StopOrderFrequency
   day: number
   endDate?: string
@@ -2737,6 +2906,36 @@ export interface StopOrderBody {
   payments?: number
   note?: string
   pin: string
+}
+
+/** GET /v1/stop-orders/options (the app) and GET/PUT /admin/v1/stop-order-settings (portal): what can be set up. */
+export interface StopOrderSettings {
+  enabled: boolean
+  kinds: Record<StopOrderKind, boolean>
+  frequencies: Record<StopOrderFrequency, boolean>
+  /** Most active (or paused) stop orders per person. */
+  maxActive: number
+  /** Largest amount one stop order can pay each time (M). */
+  maxAmount: number
+  /** The low funds warnings a new stop order starts with, in days before the payment date, e.g. [7, 1] (a week
+   *  before and the day before). Each person can change them for each stop order. */
+  lowFundsWarnDays: number[]
+}
+/** PUT /v1/stop-orders/:id: pause or resume, rename, or change when to be warned. */
+export interface StopOrderUpdateBody { status?: 'active' | 'paused'; name?: string; warnDays?: number[] }
+export const LOW_FUNDS_WARN_CHOICES = [14, 7, 3, 2, 1] as const
+/** A biller a stop order can pay (LEC and the portal's bill services that need just an account and an amount). */
+export interface StopOrderBiller { target: string; name: LocalizedText; icon: string; color: string; image?: string }
+/** GET /v1/stop-orders/options → what the person can set up. */
+export interface StopOrderOptions extends StopOrderSettings { billers: StopOrderBiller[] }
+/** GET /admin/v1/stop-order-summary. */
+export interface StopOrderSummary {
+  active: number
+  paused: number
+  byKind: Record<StopOrderKind, number>
+  paid30d: number
+  failed30d: number
+  amount30d: number
 }
 
 export interface StopOrderRun { id: string; dueOn: string; at: string; status: 'paid' | 'failed' | 'retrying'; amount: number; reference?: string; error?: string }
@@ -2748,6 +2947,7 @@ const ymd = (d: Date) => d.toISOString().slice(0, 10)
  */
 export function nextStopOrderDate(frequency: StopOrderFrequency, day: number, from: string): string {
   const d = new Date(`${from}T00:00:00Z`)
+  if (frequency === 'daily') return ymd(d)
   if (frequency === 'weekly') {
     d.setUTCDate(d.getUTCDate() + ((day - d.getUTCDay() + 7) % 7))
     return ymd(d)
@@ -2919,4 +3119,482 @@ export interface AuthMonitor {
   /** Wallets with the most wrong PINs and locks. */
   topWallets: { user: PublicUser; failures: number; locks: number; lastAt: string }[]
   recent: (AuthEvent & { user: PublicUser | null; admin: string | null })[]
+}
+
+
+// ---------- app analytics (portal: Insights › App analytics) ----------
+//
+// Downloads come from the stores: Google Play Console (installs reports) and App Store Connect (sales reports), synced
+// every few hours once their keys are set on the server. Until then the page shows first opens our server has seen,
+// labelled as such. Usage and sign-ins come from the server; launches, screens and errors from the apps themselves.
+
+/** What an app reports. screen: a route like "/ecosure/claims" (no ids). error: the error's name and first line. */
+export interface AppEventInput { type: 'launch' | 'screen' | 'error'; name: string; ms?: number; at: string }
+/** POST /v1/analytics/events → 204, signed in or not. installId: a random id kept per installation. */
+export interface AppEventsBody { app: AppKind; platform: 'android' | 'ios'; appVersion: string; installId: string; events: AppEventInput[] }
+export const APP_EVENTS_MAX = 50
+
+export type StoreKey = 'play' | 'app_store'
+export interface StoreStatus {
+  store: StoreKey
+  /** connected: keys set on the server. */
+  connected: boolean
+  lastSync: { at: string; ok: boolean; rows: number; error?: string } | null
+}
+export interface AppAnalytics {
+  days: number
+  /** null: all apps. */
+  app: AppKind | null
+  downloads: {
+    /** store: from the stores. first_opens: the stores aren't connected; first opens our server saw instead. */
+    source: 'store' | 'first_opens'
+    total: PerfPair
+    play: PerfPair
+    appStore: PerfPair
+    perDay: { day: string; play: number; appStore: number }[]
+    stores: StoreStatus[]
+  }
+  installs: { firstOpens: PerfPair; phoneSetups: PerfPair; android: number; ios: number; versions: { version: string; installs: number }[] }
+  usage: {
+    dau: number
+    wau: number
+    mau: number
+    /** DAU / MAU: how many of the month's people use it on a given day. */
+    stickiness: number | null
+    perDay: { day: string; active: number; newPeople: number }[]
+    /** Of the people first active N days ago (or more), the share active again N days after their first day. */
+    retention: { after: 1 | 7 | 30; rate: number | null; cohort: number }[]
+    screens: { name: string; views: number; people: number }[]
+    miniApps: { key: string; name: string; people: number; opens: number }[]
+  }
+  signIns: {
+    total: PerfPair
+    failed: PerfPair
+    pinLocked: PerfPair
+    phoneSetups: PerfPair
+    /** Sign-ins / (sign-ins + refused) in the period. */
+    successRate: number | null
+    perDay: { day: string; signIns: number; failed: number; phoneSetups: number }[]
+  }
+  performance: {
+    /** Share of people with an app open in the period who saw no error. */
+    errorFreeUsers: number | null
+    launchMs: { p50: number; p95: number } | null
+    errors: { name: string; count: number; people: number }[]
+    /** The server side of app requests (all apps): server errors and average response time. */
+    api: { requests: number; errorRate: number | null; avgMs: number | null }
+  }
+}
+/** GET /admin/v1/app-analytics?days=30&app= → AppAnalytics. POST /admin/v1/app-analytics/sync-stores → StoreStatus[]. */
+
+/** GET /admin/v1/ecosure/analytics?days=30 → EcoSureAnalytics (admins, support and EcoSure staff). */
+export interface EcoSureAnalytics {
+  days: number
+  policies: { active: number; grace: number; lapsed: number; sold: PerfPair; byPackage: { name: string; family: number; single: number }[]; sponsored: number }
+  premiums: { collected: PerfPair; payments: PerfPair; perDay: { day: string; amount: number }[] }
+  claims: {
+    submitted: PerfPair
+    open: number
+    approved: PerfPair
+    rejected: PerfPair
+    paidOut: PerfPair
+    /** Average days from submission to approval or rejection, for claims decided in the period. */
+    avgDaysToDecision: number | null
+    checks: { clear: number; review: number; concern: number }
+  }
+  quotes: { requested: PerfPair; priced: PerfPair; bought: number }
+  lapse: {
+    reminders: PerfPair
+    /** Reminded policies since paid for (their paid-up date moved past the one reminded about). */
+    paidAfter: number
+    saveRate: number | null
+    byStage: { stage: 'due_soon' | 'grace' | 'last_call' | 'lapsed'; sent: number; paidAfter: number }[]
+  }
+  app: { activeUsers: number; downloads: number | null }
+}
+
+
+// ---------- Micro loans (mini app) ----------
+//
+// Small loans from a licensed lending partner (a bank or microfinance institution). The partner decides and funds
+// each loan through its API (server/src/gateways/lender.ts; a stand-in until the partner is chosen); EcoCash Super App
+// shows offers, takes applications, pays the money into the wallet, collects repayments and sends reminders.
+// With the person's consent, a summary of their wallet activity (an explainable score, AI governance "loan_score")
+// goes to the partner with the application. Products, limits and texts are set in the portal (placeholders).
+
+export interface LoanProduct {
+  code: string
+  name: LocalizedText
+  /** Maloti. */
+  min: number
+  max: number
+  /** A one-off fee, as a percentage of the amount borrowed (simple, no compounding). */
+  feePercent: number
+  /** Days until the loan is due, repaid in one go (or in parts before). */
+  termDays: number
+}
+export interface LoanSettings {
+  enabled: boolean
+  /** The lender people see ("Loans from <partner>"). */
+  partnerName: string
+  products: LoanProduct[]
+  /** Lowest KYC tier allowed to borrow. */
+  minKycTier: 1 | 2
+  /** Days before the due date to remind; the due date and overdue days are always reminded. */
+  remindDaysBefore: number
+  /** Collect what is owed from the wallet on the due date (the borrower agrees when applying). */
+  autoCollect: boolean
+  /** Shown before applying: what is shared with the partner and why. */
+  consentText: LocalizedText
+}
+export type MicroLoanStatus = 'declined' | 'active' | 'overdue' | 'repaid'
+export interface MicroLoan {
+  id: string
+  reference: string // LN-000001
+  productCode: string
+  productName: LocalizedText
+  partnerName: string
+  amount: number
+  fee: number
+  /** amount + fee: what is repaid. */
+  total: number
+  repaid: number
+  outstanding: number
+  status: MicroLoanStatus
+  dueDate: string // YYYY-MM-DD (Maseru)
+  declineReason?: string
+  createdAt: string
+  repayments: { amount: number; at: string; auto: boolean }[]
+}
+export interface LoanOffer {
+  /** Most this person can borrow now (0 = can't borrow; reason says why). */
+  limit: number
+  reason?: string
+  /** The factors behind the limit, in plain words (never a score or threshold). */
+  factors: string[]
+}
+/** GET /v1/loans → LoansHome. */
+export interface LoansHome { settings: Pick<LoanSettings, 'enabled' | 'partnerName' | 'products' | 'consentText' | 'autoCollect'>; offer: LoanOffer; loans: MicroLoan[] }
+/** POST /v1/loans/quote → LoanQuote: the full cost before applying. */
+export interface LoanQuoteBody { productCode: string; amount: number }
+export interface LoanQuote { amount: number; fee: number; total: number; dueDate: string; termDays: number }
+/** POST /v1/loans → MicroLoan (active, paid into the wallet; or declined with a reason). PIN and consent required. */
+export interface LoanApplyBody { productCode: string; amount: number; consent: boolean; pin: string; clientId: string }
+/** POST /v1/loans/:id/repay → MicroLoan. Any amount up to what is outstanding. */
+export interface LoanRepayBody { amount: number; pin: string }
+/** Portal: GET/PUT /admin/v1/loan-settings; GET /admin/v1/loans?status= → Page<AdminMicroLoan> with counts status:*. */
+export interface AdminMicroLoan extends MicroLoan { borrower: PublicUser; partnerRef: string | null }
+
+
+// ---------- Loyalty programme: EcoCash Rewards ----------
+//
+// Customers earn points on payments (rates per kind of payment, a daily cap on sending money), bonus points for
+// milestones, and extra points from merchant-funded offers. Points move tiers (by points earned over the last 12
+// months, each tier boosting what is earned) and are redeemed for cash into the wallet, airtime or data bundles.
+// Everything is set in the portal (Rewards page); values are placeholders until ETL decides.
+
+export type LoyaltyEarnKind = 'merchant' | 'bill' | 'service' | 'ecosure' | 'send' | 'tap' | 'qr'
+export type LoyaltyMilestone = 'first_ecosure' | 'loan_on_time' | 'active_month'
+export interface LoyaltyTier { key: string; name: LocalizedText; minPoints: number; boostPercent: number }
+export type LoyaltyRewardKind = 'cash' | 'airtime' | 'bundle'
+export interface LoyaltyReward {
+  id: string
+  kind: LoyaltyRewardKind
+  name: LocalizedText
+  points: number
+  /** cash and airtime: maloti; bundle: the bundle code of the Bundles service (e.g. W1GB). */
+  amount?: number
+  bundleCode?: string
+}
+export interface LoyaltySettings {
+  enabled: boolean
+  /** Points per M1 paid, by kind of payment (0 = none). */
+  rates: Record<LoyaltyEarnKind, number>
+  /** Most points a day from sending money (abuse guard). */
+  sendDailyCap: number
+  /** Smallest payment that earns points (M). */
+  minPayment: number
+  milestones: Record<LoyaltyMilestone, number>
+  tiers: LoyaltyTier[]
+  rewards: LoyaltyReward[]
+  /** Points expire this many months after they are earned (0 = never). */
+  expiryMonths: number
+}
+export type LoyaltyEntryKind = 'earn' | 'bonus' | 'offer' | 'redeem' | 'expire' | 'adjust'
+export interface LoyaltyEntry { id: string; kind: LoyaltyEntryKind; points: number; label: string; at: string }
+export interface LoyaltyOffer {
+  id: string
+  merchant: PublicUser
+  title: LocalizedText
+  /** Extra points per M1 paid at this merchant, on top of the normal rate. */
+  extraRate: number
+  startsAt: string
+  endsAt: string
+  /** Most points the merchant funds; the offer stops when they are given. */
+  budgetPoints: number
+  givenPoints: number
+  active: boolean
+}
+/** GET /v1/rewards → RewardsHome. */
+export interface RewardsHome {
+  enabled: boolean
+  points: number
+  tier: LoyaltyTier
+  /** The next tier and the points (earned in 12 months) still needed, or null at the top. */
+  next: { tier: LoyaltyTier; pointsNeeded: number } | null
+  earned12m: number
+  /** Points that expire within 30 days. */
+  expiringSoon: number
+  rates: Record<LoyaltyEarnKind, number>
+  milestones: Record<LoyaltyMilestone, number>
+  rewards: LoyaltyReward[]
+  offers: LoyaltyOffer[]
+  history: LoyaltyEntry[]
+}
+/** POST /v1/rewards/redeem { rewardId, pin, clientId } → RewardsHome (cash arrives in the wallet; airtime/bundles on the phone). */
+export interface RedeemBody { rewardId: string; pin: string; clientId: string }
+/** Portal: GET/PUT /admin/v1/loyalty-settings; GET/POST /admin/v1/loyalty-offers, POST /admin/v1/loyalty-offers/:id/end; GET /admin/v1/loyalty-summary. */
+export interface LoyaltyOfferBody { merchantId: string; title: LocalizedText; extraRate: number; startsAt: string; endsAt: string; budgetPoints: number }
+export interface LoyaltySummary {
+  members: number
+  pointsOutstanding: number
+  /** What the outstanding points would cost if all were redeemed as cash (at the cash reward's rate). */
+  liability: number
+  earned30d: number
+  redeemed30d: number
+  byTier: { key: string; name: string; members: number }[]
+}
+
+// ---------- Share & earn (referrals) ----------
+// Each customer has a share code. A friend who joins with it (or with an SMS invite) is their referral; when the friend
+// qualifies (joins, or makes a first payment of at least minPayment — set in the portal), the referrer gets their
+// reward and the friend a welcome reward, each in points or cash into the wallet. A monthly limit per referrer guards
+// against abuse. Settings: portal Rewards page; values are placeholders until ETL decides.
+
+export type ReferralRewardKind = 'points' | 'cash'
+/** points: a number of points; cash: maloti into the wallet. amount 0 = no reward. */
+export interface ReferralReward { kind: ReferralRewardKind; amount: number }
+export type ReferralTrigger = 'join' | 'first_payment'
+export interface ReferralSettings {
+  enabled: boolean
+  /** For the person who shared. */
+  referrer: ReferralReward
+  /** Welcome reward for the friend who joined. */
+  friend: ReferralReward
+  trigger: ReferralTrigger
+  /** first_payment: the smallest payment that counts (M). */
+  minPayment: number
+  /** A new customer can enter a code for this many days after joining. */
+  claimDays: number
+  /** Rewarded referrals per person per month (0 = no limit). */
+  monthlyCap: number
+  /** The text that is shared; {code} and {link} are filled in. */
+  message: LocalizedText
+}
+export type ReferralStatus = 'pending' | 'rewarded' | 'capped'
+export interface Referral { id: string; name: string; status: ReferralStatus; source: 'code' | 'invite'; at: string; rewardedAt: string | null }
+/** GET /v1/referrals → ReferralHome; POST /v1/referrals/claim { code } → ReferralHome. */
+export interface ReferralHome {
+  enabled: boolean
+  code: string
+  link: string
+  message: LocalizedText
+  referrer: ReferralReward
+  friend: ReferralReward
+  trigger: ReferralTrigger
+  minPayment: number
+  monthlyCap: number
+  referrals: Referral[]
+  earned: { points: number; cash: number }
+  /** A new customer who hasn't used a code yet, still within claimDays. */
+  canEnterCode: boolean
+  /** Who brought me, when I joined through someone. */
+  referredBy: string | null
+}
+export interface ReferralClaimBody { code: string }
+/** Portal: GET/PUT /admin/v1/referral-settings; GET /admin/v1/referral-summary. */
+export interface ReferralSummary {
+  total: number
+  pending: number
+  rewarded: number
+  last30d: number
+  pointsGiven: number
+  cashGiven: number
+  top: { user: PublicUser; rewarded: number; total: number }[]
+}
+
+// ---------- Marketplace ----------
+// Registered merchants sell physical goods, vouchers (digital codes, delivered at once) and services. The buyer pays
+// from the wallet; in escrow categories the money is held until the buyer confirms (or the auto-release date passes),
+// otherwise it goes to the seller at once. ETL keeps a commission per category. Categories and rules: portal.
+
+export type MarketProductKind = 'physical' | 'digital' | 'service'
+/** pickup: collect (or, for services, visit) at the seller with a code; delivery: the seller delivers (or comes to you); instant: vouchers. */
+export type MarketFulfilment = 'pickup' | 'delivery' | 'instant'
+export type MarketOrderStatus = 'paid' | 'ready' | 'sent' | 'completed' | 'cancelled' | 'disputed'
+export interface MarketCategory {
+  id: string
+  name: LocalizedText
+  /** Ionicons name for the app. */
+  icon: string
+  /** ETL's commission, % of the order (kept from the seller's payout). */
+  commissionPercent: number
+  /** Hold the buyer's money until they confirm. Vouchers are always paid to the seller at once. */
+  escrow: boolean
+}
+export interface MarketSettings {
+  enabled: boolean
+  categories: MarketCategory[]
+  /** Days after the seller marks an order sent before the money is released without the buyer confirming. */
+  autoReleaseDays: number
+  /** Merchants shown as official ETL / EcoCash shops. */
+  officialMerchantIds: string[]
+  /** Shown to buyers on every product (protection, disputes). */
+  buyerNotice: LocalizedText
+}
+export interface MarketSeller extends PublicUser { /** An official ETL / EcoCash shop (portal). */ etlShop: boolean }
+export interface MarketProduct {
+  id: string
+  seller: MarketSeller
+  categoryId: string
+  kind: MarketProductKind
+  title: string
+  description: string
+  /** Maloti. */
+  price: number
+  /** /v1/assets/<id> */
+  photo?: string
+  /** null = no limit. Vouchers: codes not yet sold. */
+  stock: number | null
+  pickup: boolean
+  delivery: boolean
+  deliveryFee: number
+  pickupAddress?: string
+  status: 'active' | 'hidden' | 'removed'
+  createdAt: string
+}
+/** GET /v1/market/products/:id: the item with what the buyer needs to decide. */
+export interface MarketProductDetail extends MarketProduct {
+  categoryName: LocalizedText
+  /** The buyer's money is held until they confirm. */
+  escrow: boolean
+  notice: LocalizedText
+}
+/** GET /v1/market?category=&q= */
+export interface MarketHome {
+  enabled: boolean
+  categories: MarketCategory[]
+  products: MarketProduct[]
+  notice: LocalizedText
+}
+/** POST /v1/market/orders → MarketOrder (idempotent by clientId). */
+export interface MarketOrderBody {
+  productId: string
+  quantity: number
+  fulfilment: MarketFulfilment
+  /** Delivery: where to. */
+  address?: string
+  /** For the seller: size, colour, preferred date for a service… */
+  note?: string
+  pin: string
+  clientId: string
+}
+export interface MarketOrder {
+  id: string
+  reference: string
+  product: { id: string; title: string; photo?: string; kind: MarketProductKind }
+  seller: MarketSeller
+  buyer: PublicUser
+  quantity: number
+  unitPrice: number
+  deliveryFee: number
+  total: number
+  commission: number
+  /** What the seller gets (total − commission). */
+  payout: number
+  fulfilment: MarketFulfilment
+  address?: string
+  note?: string
+  status: MarketOrderStatus
+  /** Money held until the buyer confirms. */
+  escrow: boolean
+  /** The buyer shows it at pickup (buyer only). */
+  pickupCode?: string
+  /** Voucher codes (buyer only). */
+  vouchers?: string[]
+  /** When held money is released if the buyer does nothing (status sent). */
+  releaseAt?: string
+  disputeReason?: string
+  resolution?: string
+  /** Which side of the order the caller is on (admin: absent). */
+  mine?: 'buyer' | 'seller'
+  createdAt: string
+  updatedAt: string
+}
+/** GET /v1/market/orders */
+export interface MarketOrders { buying: MarketOrder[]; selling: MarketOrder[] }
+/** POST /v1/market/products, PUT /v1/market/products/:id (merchants) → MarketProduct. */
+export interface MarketProductBody {
+  categoryId: string
+  kind: MarketProductKind
+  title: string
+  description: string
+  price: number
+  stock: number | null
+  pickup: boolean
+  delivery: boolean
+  deliveryFee: number
+  pickupAddress?: string
+  active: boolean
+}
+/** GET /v1/market/mine (merchants) */
+export interface MarketShop { categories: MarketCategory[]; products: MarketProduct[]; etlShop: boolean }
+/** GET /admin/v1/market-summary */
+export interface MarketSummary {
+  sales30d: number
+  orders30d: number
+  commission30d: number
+  heldInEscrow: number
+  openDisputes: number
+  sellers: number
+  products: number
+}
+
+// ---------- Bundle catalogue ----------
+// Menus and sub-menus (like the USSD menu) with bundles at the ends, set in the portal. A bundle is identified by its
+// pricePlanCode, which is sent to EcoCash/Econet when it is bought. Buying goes through the Bundles service
+// (POST /v1/services/:serviceId/submit with values { number, bundle: pricePlanCode }), so its fee, limits and PIN apply.
+
+export type BundleNodeKind = 'menu' | 'bundle'
+export interface BundleNode {
+  id: string
+  parentId: string | null
+  kind: BundleNodeKind
+  name: LocalizedText
+  /** Bundles: e.g. the validity. */
+  description?: LocalizedText
+  sort: number
+  enabled: boolean
+  /** Bundles only. */
+  pricePlanCode?: string
+  /** Bundles only, maloti. */
+  price?: number
+}
+export interface BundleTree extends BundleNode { children: BundleTree[] }
+/** GET /v1/bundles: enabled menus that hold at least one enabled bundle. */
+export interface BundleCatalogue {
+  /** The Bundles service to submit to; null when it is switched off. */
+  serviceId: string | null
+  menu: BundleTree[]
+}
+/** POST /admin/v1/bundles, PUT /admin/v1/bundles/:id → BundleNode. DELETE /admin/v1/bundles/:id (no children). */
+export interface BundleNodeBody {
+  parentId: string | null
+  kind: BundleNodeKind
+  name: LocalizedText
+  description?: LocalizedText
+  sort: number
+  enabled: boolean
+  pricePlanCode?: string
+  price?: number
 }

@@ -7,7 +7,6 @@ import { Icon, type IconName } from '../components/Icon'
 import { Card, ErrorState, Loading, PageHeader } from '../components/ui'
 import { formatMoney } from '../format'
 import { useAsync } from '../useAsync'
-import { AtmSimulator } from './Atm'
 import { Stat } from './Support'
 import { KIND_LABEL } from './Transactions'
 
@@ -32,6 +31,13 @@ const KIND_ICON: Record<Transaction['kind'], { icon: IconName; color: string }> 
   service: { icon: 'share', color: '#7c3aed' },
   atm: { icon: 'atm', color: '#4338ca' },
   atm_refund: { icon: 'refund', color: '#4338ca' },
+  loan: { icon: 'coin', color: '#0f766e' },
+  loan_repay: { icon: 'coin', color: '#b45309' },
+  loyalty: { icon: 'star', color: '#ca8a04' },
+  market: { icon: 'grid', color: '#db2777' },
+  market_payout: { icon: 'grid', color: '#db2777' },
+  market_refund: { icon: 'swap', color: '#64748b' },
+  market_fee: { icon: 'coin', color: '#db2777' },
 }
 
 function KindIcon({ kind }: { kind: Transaction['kind'] }) {
@@ -95,8 +101,6 @@ export function AnalyticsPage() {
                 </ul>
               </Card>
             </div>
-
-            <AtmSimulator wide />
 
             <div className="stat-grid">
               <Stat label="Wallets" value={d.users.total.toLocaleString('en')} />

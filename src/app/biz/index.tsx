@@ -69,6 +69,7 @@ export default function BusinessHome() {
     { icon: 'wifi', color: '#0EA5E9', label: t.biz.bundles, to: { pathname: '/service/[id]', params: { id: 'svc-bundles' } } },
     { icon: 'storefront', color: '#E8590C', label: t.biz.payMerchant, to: '/pay' },
     { icon: 'business', color: '#4F46E5', label: t.biz.bank, to: '/bank' },
+    { icon: 'bag-handle', color: '#DB2777', label: t.shop.title, to: '/shop' },
     { icon: 'person-circle', color: '#64748B', label: t.biz.profile, to: '/biz-profile' },
     ...(/taxi/i.test(me.businessName ?? '') ? [{ icon: 'bus' as IconName, color: '#CA8A04', label: t.biz.taxi, to: '/taxi' as Href }] : []),
   ]

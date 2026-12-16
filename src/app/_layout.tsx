@@ -3,6 +3,7 @@ import * as SplashScreen from 'expo-splash-screen'
 import { useEffect } from 'react'
 import { StatusBar } from 'expo-status-bar'
 import { SafeAreaProvider } from 'react-native-safe-area-context'
+import { AppUsage } from '../components/AppUsage'
 import { BrandSplash } from '../components/BrandSplash'
 import { BiometricOffer, LockScreen } from '../components/LockScreen'
 import { PushPrompt } from '../components/PushPrompt'
@@ -83,6 +84,16 @@ function Navigator({ signedIn, onboarded, mode }: { signedIn: boolean; onboarded
           <Stack.Screen name="split/history" />
           <Stack.Screen name="topup" />
           <Stack.Screen name="remit" />
+          <Stack.Screen name="loans" />
+          <Stack.Screen name="rewards" />
+          <Stack.Screen name="refer" />
+          <Stack.Screen name="bundles" />
+          <Stack.Screen name="market/index" />
+          <Stack.Screen name="market/product/[id]" />
+          <Stack.Screen name="market/orders" />
+          <Stack.Screen name="market/order/[id]" />
+          <Stack.Screen name="shop/index" />
+          <Stack.Screen name="shop/product" />
           <Stack.Screen name="donate/index" />
           <Stack.Screen name="donate/new" />
           <Stack.Screen name="donate/[code]" />
@@ -160,9 +171,11 @@ function Navigator({ signedIn, onboarded, mode }: { signedIn: boolean; onboarded
           <Stack.Screen name="pending" />
           <Stack.Screen name="devices" />
           <Stack.Screen name="news" />
+          <Stack.Screen name="ad/[id]" />
         </Stack.Protected>
       </Stack>
       <NotificationRouting />
+      <AppUsage />
       <Sync />
       {signedIn && mode === 'customer' && <FloatingApps />}
       <LockScreen />

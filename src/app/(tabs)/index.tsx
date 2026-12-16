@@ -10,13 +10,14 @@ import type { HomeSection } from '../../../shared/api'
 import { NoticeBanners } from '../../components/Maintenance'
 import { UssdFallback } from '../../components/UssdFallback'
 import { useUssd } from '../../lib/ussd'
+import { AdvertBanners } from '../../components/AdvertBanners'
 import { OfferBanners } from '../../components/OfferBanners'
 import { useHomeContent } from '../../lib/home'
 import { MiniAppTile, ShortcutTile, useOpenMiniApp } from '../../components/MiniApps'
 import { homeApps } from '../../miniapps/registry'
 import { RecentsPanel } from '../../components/RecentsPanel'
 import { Sheet, SheetOption } from '../../components/Sheet'
-import { ActionButton, Avatar, Card, Icon, ListRow, Pill, SectionTitle } from '../../components/ui'
+import { ActionButton, Avatar, Card, GlossyPage, Icon, ListRow, Pill, SectionTitle } from '../../components/ui'
 import { useT } from '../../i18n'
 import { fmt, maskMsisdn } from '../../lib/format'
 import { CONTENT_MAX, useLayout } from '../../lib/layout'
@@ -24,7 +25,7 @@ import { useLightStatusBar } from '../../components/useLightStatusBar'
 import { useChats, useTransactions } from '../../state/AppState'
 import { useAuth } from '../../state/Auth'
 import { useMoqoqo } from '../../state/useMoqoqo'
-import { colors, radius } from '../../theme'
+import { colors, glass, isGlossy, radius } from '../../theme'
 
 export default function Home() {
   const { state, sendMoney, createRequest } = useMoqoqo()
@@ -103,7 +104,7 @@ export default function Home() {
           <View style={{ transform: [{ rotate: '90deg' }] }}><Icon name="wifi" size={24} color="#fff" /></View>
         </View>
         <Text style={h.balance} accessibilityLabel={showBalance ? t.common.balance(fmt(state.balance)) : t.home.hideBalance}>
-          {showBalance ? <>M{whole}<Text style={h.cents}>.{cents}</Text></> : `M${t.home.hidden}`}
+          {showBalance ? <>M{whole}<Text style={h.cents}>.{cents}</Text></> : t.home.hidden}
         </Text>
         <View style={h.cardDivider} />
         <View style={h.cardBottom}>
@@ -138,7 +139,7 @@ export default function Home() {
   )
   // Order and visibility come from the portal (Home & offers › Home layout).
   const sections: Record<HomeSection, React.ReactNode> = {
-    offers: <OfferBanners offers={home.offers} />,
+    offers: <><OfferBanners offers={home.offers} /><AdvertBanners placement="home" /></>,
     services: (
       <>
       <SectionTitle title={t.home.services} action="grid-outline" onAction={() => router.push('/services')} />
@@ -212,7 +213,8 @@ export default function Home() {
   )
 
   return (
-    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+    <View style={{ flex: 1, backgroundColor: isGlossy ? 'transparent' : colors.bg }}>
+      {isGlossy && <GlossyPage />}
       {/* Pull down to see recently used mini apps and services. */}
       <ScrollView contentContainerStyle={wide ? [h.wide, { paddingTop: insets.top + 16 }] : { paddingBottom: 24 }}
         refreshControl={<RefreshControl refreshing={false} onRefresh={() => setRecents(true)} tintColor="#fff" progressViewOffset={insets.top} />}>
@@ -276,7 +278,7 @@ const h = StyleSheet.create({
   cardSplit: { width: 1, height: 36, backgroundColor: 'rgba(255,255,255,0.25)', marginHorizontal: 14 },
   cardLbl: { color: '#DCE4FF', fontSize: 12 },
   cardVal: { color: '#fff', fontSize: 15, fontWeight: '700', marginTop: 2 },
-  actions: { flexDirection: 'row', backgroundColor: colors.surface, marginTop: 16, paddingVertical: 16, borderRadius: radius.lg },
+  actions: { flexDirection: 'row', backgroundColor: colors.surface, marginTop: 16, paddingVertical: 16, borderRadius: radius.lg, ...(isGlossy ? glass : {}) },
   amount: { fontSize: 15, fontWeight: '700', color: colors.text },
   column: { width: '100%', maxWidth: CONTENT_MAX, alignSelf: 'center', paddingHorizontal: 16 },
   wide: { flexDirection: 'row', alignItems: 'flex-start', gap: 24, paddingHorizontal: 24, paddingBottom: 24, width: '100%', maxWidth: 1200, alignSelf: 'center' },

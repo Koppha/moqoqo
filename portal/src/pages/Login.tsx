@@ -4,6 +4,7 @@ import { isApiError } from '../api'
 import { useAuth } from '../auth'
 import { Button } from '../components/ui'
 import { Icon } from '../components/Icon'
+import ecocashLogo from '../assets/ecocash-logo-light.png'
 
 function loginErrorText(e: unknown): string {
   if (isApiError(e)) {
@@ -47,8 +48,8 @@ export function LoginPage() {
   return (
     <div className="login">
       <div className="login-hero" aria-hidden="true">
-        <span className="brand-mark brand-mark-lg">E</span>
-        <p className="login-hero-title">EcoCash Super App</p>
+        <img src={ecocashLogo} alt="" className="login-hero-logo" />
+        <p className="login-hero-title">Super App</p>
         <p className="login-hero-sub">Chat and pay with EcoCash · Staff portal</p>
       </div>
       <main className="login-card card">

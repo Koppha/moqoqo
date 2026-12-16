@@ -10,5 +10,6 @@
     "5173": { "onAutoForward": "ignore" },
     "8081": { "onAutoForward": "ignore" }
   },
-  "java.compile.nullAnalysis.mode": "automatic"
+  "java.compile.nullAnalysis.mode": "automatic",
+  "python.terminal.useEnvFile": true
 }

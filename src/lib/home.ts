@@ -47,7 +47,11 @@ const SCREEN: Record<string, Href> = {
 
 /** Where tapping a banner goes. Screens the business app doesn't have do nothing there. */
 export function openOffer(o: Offer) {
-  const t = o.target
+  openTarget(o.target)
+}
+
+/** Opens a portal link: a screen, a service (service:<id>) or a web page (url:https://…). */
+export function openTarget(t: Offer['target']) {
   if (!t) return
   if (t.startsWith('url:')) return void Linking.openURL(t.slice(4))
   if (t.startsWith('service:')) return router.push({ pathname: '/service/[id]', params: { id: t.slice(8) } })

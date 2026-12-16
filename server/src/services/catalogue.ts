@@ -21,6 +21,7 @@ import { AppError, notFound, validation } from '../errors'
 import { newId, randomDigits } from '../lib/crypto'
 import { formatM, fromCents, paymentCents } from '../lib/money'
 import { iso } from '../lib/time'
+import { withCatalogueOptions } from './bundles'
 import { checkPin } from './pins'
 import { checkServiceImage } from './branding'
 import { feesAccount } from './tariff'
@@ -56,13 +57,15 @@ const toDef = (r: ServiceRow): ServiceDef => ({
 
 export async function listServices(q: Queryable, opts: { enabledOnly: boolean }): Promise<ServiceDef[]> {
   const rows = await q.query<ServiceRow>(`SELECT * FROM services WHERE ($1::boolean IS FALSE OR enabled) ORDER BY placement, sort, id`, [opts.enabledOnly])
-  return rows.map(toDef)
+  const defs = rows.map(toDef)
+  return opts.enabledOnly ? Promise.all(defs.map((d) => withCatalogueOptions(q, d))) : defs
 }
 
 export async function requireService(q: Queryable, id: string, opts: { enabledOnly: boolean }): Promise<ServiceDef> {
   const [r] = await q.query<ServiceRow>('SELECT * FROM services WHERE id = $1', [id])
   if (!r || (opts.enabledOnly && !r.enabled)) throw notFound('This service is not available')
-  return toDef(r)
+  // Customers buy bundles from the portal's bundle catalogue (keyed by pricePlanCode).
+  return opts.enabledOnly ? withCatalogueOptions(q, toDef(r)) : toDef(r)
 }
 
 // ---------- definitions (portal) ----------

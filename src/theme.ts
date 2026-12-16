@@ -10,15 +10,15 @@ import { Appearance, Platform } from 'react-native'
 // reloads the app, which then starts with the other set. The reload is made seamless: the screen fades to the new
 // background first, and the app comes back (within HANDOFF_MS) without the splash or the PIN, on the same screen.
 
-export type DisplayMode = 'system' | 'light' | 'dark'
+export type DisplayMode = 'system' | 'light' | 'dark' | 'glossy'
 const MODE_KEY = 'display_mode_v1'
 
 function readMode(): DisplayMode {
   try {
     const v = Platform.OS === 'web' ? globalThis.localStorage?.getItem(MODE_KEY) : SecureStore.getItem(MODE_KEY)
-    return v === 'light' || v === 'dark' ? v : 'system'
+    return v === 'light' || v === 'dark' || v === 'glossy' ? v : v === 'system' ? 'system' : 'glossy'
   } catch {
-    return 'system'
+    return 'glossy'
   }
 }
 
@@ -57,14 +57,20 @@ export function setDisplayFader(f: ((bg: string) => Promise<void>) | null) {
 }
 /** The colours in use: the saved mode, or the phone's own setting for "system". */
 export const isDark = displayMode === 'dark' || (displayMode === 'system' && Appearance.getColorScheme() === 'dark')
+/** Glossy: a light set on a pearl-to-lavender gradient, with glass cards and shiny buttons. */
+export const isGlossy = displayMode === 'glossy'
+
+type Palette = 'light' | 'dark' | 'glossy'
+const paletteOf = (mode: DisplayMode): Palette =>
+  mode === 'glossy' ? 'glossy' : mode === 'dark' || (mode === 'system' && Appearance.getColorScheme() === 'dark') ? 'dark' : 'light'
 
 /** Saves the mode and, when the colours change, fades to them and reloads, coming back to `path` still unlocked. */
 export async function setDisplayMode(mode: DisplayMode, path = '/') {
   if (Platform.OS === 'web') globalThis.localStorage?.setItem(MODE_KEY, mode)
   else await SecureStore.setItemAsync(MODE_KEY, mode)
-  const next = mode === 'dark' || (mode === 'system' && Appearance.getColorScheme() === 'dark')
-  if (next === isDark) return
-  const nextBg = (next ? dark : light).bg
+  const next = paletteOf(mode)
+  if (next === paletteOf(displayMode)) return
+  const nextBg = { light, dark, glossy }[next].bg
   await fadeTo?.(nextBg)
   // What shows while the app reloads (release builds): the new background, so there is no flash of the old one.
   await setWindowBackground(nextBg)
@@ -116,7 +122,17 @@ const dark: typeof light = {
   bubbleThem: '#1F2029',
 }
 
-export const colors = isDark ? dark : light
+const glossy: typeof light = {
+  ...light,
+  bg: '#F1EAFC',
+  surface: '#FFFFFF',
+  surface2: '#F8F4FF',
+  border: '#E6DBF7',
+  primarySoft: '#ECE2FB',
+  bubbleThem: '#FFFFFF',
+}
+
+export const colors = isDark ? dark : isGlossy ? glossy : light
 
 /** The phone's window behind the app, seen while it starts or reloads. Builds without expo-system-ui skip it. */
 async function setWindowBackground(color: string) {
@@ -131,6 +147,8 @@ async function setWindowBackground(color: string) {
 void setWindowBackground(colors.bg)
 
 export const gradients = {
+  /** Glossy: behind every screen. */
+  page: ['#D6C0F7', '#EEE4FF', '#FAD9EA'] as const,
   card: ['#F2711C', '#E0482F', '#7A2FB0'] as const,
   hero: ['#1B1036', '#0E0F14'] as const,
   mpho: ['#C81E1E', '#E8590C'] as const,
@@ -138,12 +156,20 @@ export const gradients = {
 
 export const radius = { sm: 12, md: 18, lg: 18, xl: 26, pill: 999 }
 
-export const shadow = {
-  shadowColor: '#1B1F3B',
-  shadowOpacity: 0.08,
-  shadowRadius: 16,
-  shadowOffset: { width: 0, height: 6 },
-  elevation: 3,
+export const shadow = isGlossy
+  ? { shadowColor: '#5B2C9F', shadowOpacity: 0.16, shadowRadius: 20, shadowOffset: { width: 0, height: 8 }, elevation: 4 }
+  : { shadowColor: '#1B1F3B', shadowOpacity: 0.08, shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 3 }
+
+/**
+ * Glossy: frosted glass over the page gradient, with a bright edge where the light catches it. No drop shadow: on Android a shadow shows through see-through glass as a grey frame with
+ * a white box in the middle.
+ */
+export const glass = {
+  backgroundColor: 'rgba(255,255,255,0.48)',
+  borderWidth: 1,
+  borderColor: 'rgba(255,255,255,0.9)',
+  elevation: 0,
+  shadowOpacity: 0,
 }
 
 /**

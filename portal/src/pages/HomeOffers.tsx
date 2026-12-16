@@ -12,7 +12,7 @@ import { useAsync } from '../useAsync'
 export const AUDIENCE_LABEL: Record<Audience, string> = {
   all: 'Everyone', customers: 'Customers (EcoCash Super App)', business: 'Merchants and agents', tier1: 'KYC not yet approved (tier 1)', tier2: 'KYC approved (tier 2)',
 }
-const TARGET_LABEL: Record<(typeof OFFER_TARGETS)[number], string> = {
+export const TARGET_LABEL: Record<(typeof OFFER_TARGETS)[number], string> = {
   ecosure: 'EcoSure (home)', ecosure_funeral: 'EcoSure funeral quote', ecosure_short_term: 'EcoSure short-term quotes', send: 'Send money', topup: 'Card to wallet',
   bank: 'Wallet to bank', remit: 'Send abroad (remittance)', atm: 'ATM cash', money: 'Pay code', receive_money: 'Receive money', split: 'Split bill', lec: 'LEC', news: 'News & offers', kyc: 'Update KYC',
 }

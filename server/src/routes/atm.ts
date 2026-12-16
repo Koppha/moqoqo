@@ -1,9 +1,8 @@
 import type { FastifyInstance } from 'fastify'
 import { z } from 'zod'
 import type { Ctx } from '../context'
-import { authAdmin, authUser, parse, zAmount, zClientId, zId, zPin } from '../http'
-import { cancelWithdrawal, createWithdrawal, myWithdrawals, redeem } from '../services/atm'
-import { audit } from './admin'
+import { authUser, parse, zAmount, zClientId, zId, zPin } from '../http'
+import { cancelWithdrawal, createWithdrawal, myWithdrawals } from '../services/atm'
 
 export async function atmRoutes(app: FastifyInstance, ctx: Ctx) {
   const auth = { preHandler: authUser(ctx) }
@@ -17,12 +16,6 @@ export async function atmRoutes(app: FastifyInstance, ctx: Ctx) {
     const { id } = parse(z.object({ id: zId }), req.params)
     return cancelWithdrawal(ctx, req.user, id)
   })
-
-  // ATM simulator (portal) until the ATM switch is connected.
-  app.post('/admin/v1/atm/redeem', { preHandler: authAdmin(ctx) }, async (req) => {
-    const body = parse(z.object({ msisdn: z.string(), code: z.string().trim().regex(/^\d{8}$/, 'The code has 8 digits'), amount: zAmount, atm: z.string().trim().min(1).max(60) }), req.body)
-    const w = await redeem(ctx, body)
-    await audit(ctx.db, req.admin, 'atm.simulate', `atm:${w.id}`, `${w.reference} · ${body.atm}`)
-    return w
-  })
+  // Cash comes out at partner banks' ATMs: their ATM switch will call services/atm.ts redeem() through a partner
+  // endpoint once a bank is connected. (Econet has no ATMs of its own; the portal simulator was removed.)
 }

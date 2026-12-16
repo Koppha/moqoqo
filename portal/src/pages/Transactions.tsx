@@ -28,13 +28,21 @@ export const KIND_LABEL: Record<Kind, string> = {
   service: 'Service (other network, airtime, bundle)',
   atm: 'ATM withdrawal',
   atm_refund: 'ATM money back',
+  loan: 'Micro loan paid in',
+  loan_repay: 'Micro loan repayment',
+  loyalty: 'Rewards cash',
+  market: 'Marketplace purchase',
+  market_payout: 'Marketplace payout',
+  market_refund: 'Marketplace refund',
+  market_fee: 'Marketplace commission',
 }
 
 /** Money in (green), out to cash or banks (red), payments (blue), sales (purple), bills and services (orange). */
 const KIND_TONE: Record<Kind, Tone> = {
   send: 'blue', mpho: 'blue', request: 'blue', tap: 'blue', qr: 'blue',
   merchant: 'purple', bill: 'orange', service: 'orange', topup: 'orange', ecosure: 'amber',
-  cashin: 'green', claim: 'green', atm_refund: 'green',
+  cashin: 'green', claim: 'green', atm_refund: 'green', loan: 'green', loan_repay: 'orange', loyalty: 'green', market_payout: 'green', market_refund: 'green',
+  market: 'purple', market_fee: 'grey',
   cashout: 'red', atm: 'red', withdraw: 'red',
   float: 'grey', register: 'grey', fee: 'grey',
 }

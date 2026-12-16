@@ -1,5 +1,5 @@
 // EcoSure funeral claims: the holder submits (PIN), staff verify, assess and decide; approval pays into the wallet.
-import type { EsCauseOfDeath, EsClaim, EsClaimBody, EsClaimDecisionBody, EsClaimStatus, EsRelationship, PublicUser } from '../../../shared/api'
+import type { EsCauseOfDeath, EsClaim, EsClaimBody, EsClaimCheck, EsClaimDecisionBody, EsClaimStatus, EsRelationship, PublicUser } from '../../../shared/api'
 import type { Ctx } from '../context'
 import type { Queryable } from '../db/index'
 import { AppError, conflict, notFound, validation } from '../errors'
@@ -11,6 +11,7 @@ import { checkPin } from '../services/pins'
 import { getUsers, toPublicUser, type UserRow } from '../services/users'
 import { isDate, notify, todayMaseru } from './account'
 import { loadProducts } from './catalogue'
+import { claimChecks, startClaimCheck } from './claimCheck'
 import { requireOwnPolicy } from './policies'
 import { markUsed, requireOwnUploads } from './uploads'
 
@@ -86,7 +87,7 @@ export async function myClaims(q: Queryable, me: UserRow): Promise<EsClaim[]> {
   return toClaims(q, await q.query<ClaimRow>(`${CLAIM_SELECT} WHERE p.holder_id = $1 ORDER BY c.created_at DESC, c.reference DESC`, [me.id]))
 }
 
-async function loadClaim(q: Queryable, id: string): Promise<EsClaim> {
+export async function loadClaim(q: Queryable, id: string): Promise<EsClaim> {
   const [c] = await toClaims(q, await q.query<ClaimRow>(`${CLAIM_SELECT} WHERE c.id = $1`, [id]))
   if (!c) throw notFound('Claim not found')
   return c
@@ -157,12 +158,15 @@ export async function submitClaim(ctx: Ctx, me: UserRow, body: EsClaimBody): Pro
     )
     return id
   })
+  // The claims checker reads the documents and compares them with the policy, in the background, for staff.
+  startClaimCheck(ctx, id)
   return loadClaim(ctx.db, id)
 }
 
 // ---------- back office ----------
 
-export type AdminClaim = EsClaim & { holder: PublicUser }
+/** For staff: the holder, and the automatic check when the claims checker is active. */
+export type AdminClaim = EsClaim & { holder: PublicUser; check?: EsClaimCheck }
 
 export async function adminClaims(q: Queryable, status: EsClaimStatus | null, page: number, pageSize: number) {
   const [{ total }] = await q.query<{ total: number }>('SELECT count(*) AS total FROM ecosure_claims c WHERE ($1::text IS NULL OR c.status = $1)', [status])
@@ -173,8 +177,25 @@ export async function adminClaims(q: Queryable, status: EsClaimStatus | null, pa
   ])
   const claims = await toClaims(q, rows)
   const users = await getUsers(q, rows.map((r) => r.holder_id))
-  const items: AdminClaim[] = claims.map((c, i) => ({ ...c, holder: toPublicUser(users.get(rows[i].holder_id)!) }))
+  const checks = await claimChecks(q, rows.map((r) => r.id))
+  const items: AdminClaim[] = claims.map((c, i) => {
+    const item: AdminClaim = { ...c, holder: toPublicUser(users.get(rows[i].holder_id)!) }
+    const check = checks.get(c.id)
+    if (check) item.check = check
+    return item
+  })
   return { items, total, page, pageSize }
+}
+
+/** One claim for staff, with its holder and check. */
+export async function adminClaim(q: Queryable, id: string): Promise<AdminClaim> {
+  const claim = await loadClaim(q, id)
+  const [r] = await q.query<{ holder_id: string }>('SELECT p.holder_id FROM ecosure_claims c JOIN ecosure_policies p ON p.id = c.policy_id WHERE c.id = $1', [id])
+  const users = await getUsers(q, [r.holder_id])
+  const item: AdminClaim = { ...claim, holder: toPublicUser(users.get(r.holder_id)!) }
+  const check = (await claimChecks(q, [id])).get(id)
+  if (check) item.check = check
+  return item
 }
 
 /** The n-th document (in claim order) of a claim: its upload id. */

@@ -2,6 +2,7 @@ import { buildApp, type AppDeps, type BuiltApp } from './app'
 import type { Config } from './config'
 import { createDb, type Db } from './db/index'
 import { migrate } from './db/migrate'
+import { ensurePartnerLogos } from './db/logos'
 import { ensureBillers, ensureDemoBusinessOwners, ensureFirstAdmin, seedDemo } from './db/seed'
 
 export interface Server extends BuiltApp {
@@ -18,6 +19,7 @@ export async function createServer(config: Config, opts: { logger?: boolean } & 
     for (const name of await migrate(db)) log.info(`applied migration ${name}`)
     await db.tx(async (q) => {
       await ensureBillers(q)
+      for (const key of await ensurePartnerLogos(q)) log.info(`set the ${key} logo`)
       if (config.seed && (await seedDemo(q))) log.info('seeded demo data (all demo wallets use PIN 1234)')
       if (config.seed) await ensureDemoBusinessOwners(q)
       const admin = await ensureFirstAdmin(q, { email: config.adminEmail, password: config.adminPassword })

@@ -9,3 +9,6 @@ dist/
 # Local database copies (PGlite data dirs and their backups), crash dumps
 .data*/
 *.stackdump
+
+# Store and service account keys (App analytics)
+keys/

@@ -6,6 +6,7 @@ import type { Ledger } from './ecocash/index'
 import type { BankGateway } from './gateways/banks'
 import type { CardGateway } from './gateways/cards'
 import type { EcoCashServices } from './gateways/ecocash'
+import type { EtlSocietiesApi } from './gateways/etlSocieties'
 import type { HomeAffairs } from './gateways/homeaffairs'
 import type { NumberVerify } from './gateways/numberverify'
 import type { PinlessGateway } from './gateways/pinless'
@@ -16,6 +17,8 @@ import { Hub } from './realtime/hub'
 import { Outbox } from './realtime/outbox'
 import { checkKyc } from './services/kyc'
 import { afterTransfer, checkRisk } from './services/risk'
+import { earnForTransfer } from './services/loyalty'
+import { referralForTransfer } from './services/referrals'
 
 export interface Ctx {
   db: Db
@@ -36,6 +39,8 @@ export interface Ctx {
   homeAffairs: HomeAffairs
   /** When a number last moved to a new SIM (Econet; mock answers from recorded/simulated swaps). */
   simSwap: SimSwapSource
+  /** ETL's Mekhatlo societies system (ETL_SOCIETIES_URL); null = societies kept on this server. */
+  etlSocieties?: EtlSocietiesApi | null
   /** The number a request's mobile-data connection belongs to (Econet header enrichment; mock: unknown). */
   numberVerify: NumberVerify
   log: FastifyBaseLogger
@@ -61,6 +66,10 @@ export function createCtx(parts: Omit<Ctx, 'tx' | 'publish' | 'assistant' | 'llm
       const flags = await checkRisk(q, input, parts.simSwap)
       const result = await parts.ledger.transfer(q, input)
       await afterTransfer(q, result.tx, flags)
+      // EcoCash Rewards: points for the payer (rates, tier boost, caps and offers in services/loyalty.ts).
+      await earnForTransfer(q, result.tx)
+      // Share & earn: a referred friend's first payment rewards both of them.
+      await referralForTransfer(q, outboxes.get(q), (next) => ledger.transfer(q, next), result.tx)
       outboxes.get(q)?.transfers.push(result)
       return result
     },

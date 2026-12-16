@@ -1,4 +1,5 @@
 import { StyleSheet, Text, View } from 'react-native'
+import { AdvertBanners } from '../../components/AdvertBanners'
 import { MiniAppTile, ShortcutTile, useOpenMiniApp } from '../../components/MiniApps'
 import { serviceIcon, useLocalized, useServices } from '../../lib/services'
 import { openService } from '../../components/RecentsPanel'
@@ -20,6 +21,7 @@ export default function Services() {
     <Screen maxWidth={tablet ? 1100 : undefined}>
       <Text style={v.title}>{t.services.title}</Text>
       <Text style={v.subtitle}>{t.services.subtitle}</Text>
+      <AdvertBanners placement="services" style={{ marginTop: 0, marginBottom: 14 }} />
       {services.length > 0 && (
         <Card style={{ marginBottom: 14 }}>
           <Text style={v.section}>{t.svc.everyday}</Text>

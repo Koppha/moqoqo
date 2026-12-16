@@ -54,7 +54,7 @@ describe('EcoSure package list', () => {
       raw('M0020', 'FAMILY_GOLD', 'FC', 210, { packageName: 'EcoSure Gold Family', sumAssured: 80000.0, rating: 21 }),
       raw('L0009', 'BASIC', 'SC', 999, { status: 'INACTIVE' }),
       raw('Z0002', 'PREMIUM', 'SC', 999, { country: { countryCode: 'ZW' } }),
-      raw('Q0001', 'ODD', 'XX', 10, { packageName: 'Odd one' }),
+      raw('Q0001', 'ODD', 'XX' as 'SC', 10, { packageName: 'Odd one' }),
     ]
     const r = await sync()
     expect(r).toMatchObject({ ok: true, packages: 8, skipped: ['Q0001 Odd one'] })

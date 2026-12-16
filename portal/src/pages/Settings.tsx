@@ -388,7 +388,7 @@ const CONTACT_FIELDS: { key: keyof ContactSettings; label: string; hint: string;
   { key: 'whatsapp', label: 'WhatsApp number', hint: 'International form (+266…). Leave empty to hide WhatsApp.', inputMode: 'tel' },
   { key: 'email', label: 'Email', hint: 'e.g. ecocash@etl.co.ls', inputMode: 'email' },
   { key: 'website', label: 'Website', hint: 'https://…', inputMode: 'url' },
-  { key: 'shareLink', label: 'Share link', hint: 'What Me › Share the app sends: an app store or download page (https://…).', inputMode: 'url' },
+  { key: 'shareLink', label: 'Share link', hint: 'Sent with Share & earn in the app: an app store or download page (https://…).', inputMode: 'url' },
 ]
 
 export function validateContact(v: ContactSettings): { errors: ContactErrors; body: ContactSettings | null } {

@@ -2,6 +2,7 @@ import { PAY_BIOMETRIC_PREFIX } from '../../../shared/api'
 import type { Queryable } from '../db/index'
 import { AppError, validation } from '../errors'
 import { hashSecret, verifySecret } from '../lib/crypto'
+import { holdPin } from '../ecocash/openApiLedger'
 import { logAuthEvent, payBiometricValid } from './authLog'
 import { deviceSecurity } from './maintenance'
 import type { UserRow } from './users'
@@ -39,6 +40,17 @@ export function checkStrongPin(pin: string) {
  * correct PIN resets the counter. For the wallet PIN, a payment-biometric token (fingerprint on this phone) counts as
  * the PIN; a bad token counts as a wrong PIN. Must run OUTSIDE money transactions so a failed attempt is never rolled back.
  */
+/**
+ * With the live EcoCash wallet connected (ECOCASH_WALLET_URL), the wallet PIN is EcoCash's own: it is checked with
+ * EcoCash (a balance enquiry) instead of a local hash, and held briefly for the payment that follows (the EcoCash
+ * Open API wants it on the payment call). Set by buildApp; null = local PINs (development, tests).
+ */
+export type EcoCashPinCheck = (user: UserRow, pin: string) => Promise<'ok' | 'wrong'>
+let ecocashPins: EcoCashPinCheck | null = null
+export function configureEcoCashPins(check: EcoCashPinCheck | null) {
+  ecocashPins = check
+}
+
 export async function checkPin(db: Queryable, user: UserRow, pin: unknown, kind: PinKind = 'wallet'): Promise<void> {
   const token = kind === 'wallet' && typeof pin === 'string' && pin.startsWith(PAY_BIOMETRIC_PREFIX) && pin.length <= 64 ? pin : null
   const value = token ?? parsePin(pin)
@@ -50,13 +62,18 @@ export async function checkPin(db: Queryable, user: UserRow, pin: unknown, kind:
     [user.id],
   )
   if (state?.locked) throw lockedError(state.locked_until!)
-  if (!state?.hash || !state.salt) {
+  const viaEcoCash = kind === 'wallet' && !token && ecocashPins ? ecocashPins : null
+  if (!viaEcoCash && (!state?.hash || !state.salt)) {
     if (kind === 'ecosure') throw new AppError('PROFILE_NEEDED', 'Create your EcoSure profile first')
     throw new AppError('WRONG_PIN', 'This account cannot use a PIN')
   }
 
-  if (token ? await payBiometricValid(db, user.id, token) : await verifySecret(value, state.hash, state.salt)) {
-    if (state.failed > 0 || state.locked_until) {
+  const ok = viaEcoCash
+    ? (await viaEcoCash(user, value)) === 'ok'
+    : token ? await payBiometricValid(db, user.id, token) : await verifySecret(value, state!.hash!, state!.salt!)
+  if (ok) {
+    if (viaEcoCash) holdPin(user.id, value)
+    if (state && (state.failed > 0 || state.locked_until)) {
       await db.query(`UPDATE users SET ${c.failed} = 0, ${c.locked} = NULL WHERE id = $1`, [user.id])
     }
     return

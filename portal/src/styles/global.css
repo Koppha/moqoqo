@@ -8,12 +8,15 @@
   --muted-brand: #8b8e99;
   --border: #eceef3;
   --border-strong: #d9dce5;
-  --primary: #5b2c9f;
-  --primary-hover: #4a2283;
-  --primary-soft: #efe8fa;
+  /* EcoCash blue (buttons, links) and EcoCash red (the menu's current page, steps). */
+  --primary: #233c96;
+  --primary-hover: #1a2e78;
+  --primary-soft: #e9edf9;
+  --accent: #e30613;
+  --accent-soft: #fdeceb;
   --hero: #0e0f14;
-  --nav-bg: #0c1f4f;
-  --nav-bg-end: #081639;
+  --nav-bg: #ffffff;
+  --nav-text: #3d4150;
   --accent-blue: #1d4ed8;
   --hero-muted: #a6a8b3;
   --success: #16a34a;
@@ -28,12 +31,12 @@
   --info-soft: #eef1fb;
 
   --radius-sm: 10px;
-  --radius: 14px;
-  --radius-card: 20px;
+  --radius: 8px;
+  --radius-card: 8px;
   --radius-pill: 999px;
   --shadow: 0 6px 16px rgba(27, 31, 59, 0.08);
   --shadow-lg: 0 24px 48px rgba(27, 31, 59, 0.18);
-  --focus: 0 0 0 3px rgba(91, 44, 159, 0.35);
+  --focus: 0 0 0 3px rgba(35, 60, 150, 0.35);
 
   --sidebar-w: 248px;
   --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
@@ -153,49 +156,26 @@ a {
   position: sticky;
   top: 0;
   height: 100vh;
-  background: linear-gradient(180deg, var(--nav-bg) 0%, var(--nav-bg-end) 100%);
-  color: #fff;
+  background: var(--nav-bg);
+  color: var(--text);
+  border-right: 1px solid var(--border-strong);
   display: flex;
   flex-direction: column;
-  padding: 22px 14px;
-  gap: 24px;
+  padding: 18px 0 14px;
+  gap: 14px;
   overflow: hidden;
-  isolation: isolate;
-}
-/* Two soft blue ribbons in the lower corner, behind the menu. */
-.sidebar::before,
-.sidebar::after {
-  content: '';
-  position: absolute;
-  z-index: -1;
-  width: 120px;
-  height: 340px;
-  border-radius: 60px;
-  background: linear-gradient(180deg, rgba(37, 99, 235, 0.38), rgba(37, 99, 235, 0.04));
-  transform: rotate(38deg);
-  pointer-events: none;
-}
-.sidebar::before {
-  left: -70px;
-  bottom: 40px;
-}
-.sidebar::after {
-  left: 10px;
-  bottom: -150px;
-  opacity: 0.6;
 }
 .sidebar nav {
   overflow-y: auto;
   min-height: 0;
-  margin: 0 -4px;
-  padding: 0 4px;
+  border-top: 1px solid var(--border);
 }
 
 .brand {
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 0 8px;
+  padding: 0 18px;
 }
 .brand-mark {
   display: inline-grid;
@@ -208,6 +188,22 @@ a {
   font-weight: 800;
   font-size: 19px;
   flex: none;
+}
+/* The EcoCash logo ("Eco" in white for the dark menu). */
+.brand-logo {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+}
+.brand-logo-img {
+  width: 160px;
+  height: auto;
+  display: block;
+}
+.login-hero-logo {
+  width: 260px;
+  max-width: 100%;
+  height: auto;
 }
 .brand-mark-lg {
   width: 64px;
@@ -223,7 +219,7 @@ a {
 .brand-sub {
   display: block;
   font-size: 12.5px;
-  color: var(--hero-muted);
+  color: var(--muted);
 }
 
 .nav {
@@ -231,36 +227,100 @@ a {
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 4px;
 }
+/* A row per page, with a thin rule between, the current one in red with a red bar (operator-portal style). */
 .nav-link {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
-  padding: 10px 12px;
-  border-radius: 12px;
-  color: #d8d9e0;
+  padding: 10px 18px;
+  color: var(--nav-text);
   text-decoration: none;
+  font-size: 13px;
   font-weight: 500;
+  border-bottom: 1px solid var(--border);
+}
+.nav-link svg {
+  color: #8a8e9c;
+  flex: none;
 }
 .nav-link:hover {
-  background: rgba(255, 255, 255, 0.07);
-  color: #fff;
+  background: #f6f7fa;
+  color: var(--text);
 }
 .nav-link.active {
-  background: linear-gradient(90deg, #2563eb, #1d4ed8);
-  color: #fff;
-  box-shadow: 0 6px 14px rgba(29, 78, 216, 0.35);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+.nav-link.active svg {
+  color: var(--accent);
+}
+.nav-link.active::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--accent);
 }
 .nav-link:focus-visible {
-  outline-color: #93b4f8;
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+/* Sections of the menu: a heading that opens and closes its pages. */
+.nav-group-head {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 18px;
+  background: #fafbfc;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.nav-group-head:hover {
+  background: #f2f3f7;
+}
+.nav-group-head svg {
+  color: #8a8e9c;
+  transition: transform 0.15s ease;
+}
+.nav-group.open > .nav-group-head svg {
+  transform: rotate(180deg);
+}
+.nav-group.current > .nav-group-head {
+  color: var(--accent);
+}
+.nav-group-head:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.nav-group-items {
+  display: none;
+}
+.nav-group.open > .nav-group-items {
+  display: grid;
+}
+.nav-group-items .nav-link {
+  padding-left: 26px;
 }
 
 .sidebar-foot {
   margin-top: auto;
   display: grid;
   gap: 10px;
-  padding: 0 6px;
+  padding: 0 18px;
 }
 .who {
   display: grid;
@@ -293,7 +353,7 @@ a {
 }
 .tz-note {
   font-size: 12px;
-  color: var(--hero-muted);
+  color: var(--muted);
 }
 
 .main {
@@ -670,54 +730,93 @@ a {
 .field > label,
 .field-label {
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13.5px;
+  color: #2b2e38;
 }
 .field-grow {
   flex: 1;
   min-width: 170px;
 }
-input[type='text'],
-input[type='email'],
-input[type='password'],
-input[type='search'],
-input[type='tel'],
-input[type='date'],
-input[type='time'],
-select,
-textarea {
+/* One style for every text field: text, number, email, password, search, phone, link, dates and times, lists and
+   longer text. Checkboxes, radios, files, sliders and colour pickers keep their own look. :where() keeps it easy for
+   a page to adjust one field. */
+:where(input:not([type='checkbox'], [type='radio'], [type='file'], [type='range'], [type='color'], [type='hidden'], [type='submit'], [type='button'])),
+:where(select),
+:where(textarea) {
   font: inherit;
+  font-size: 14px;
   color: var(--text);
-  background: #fff;
-  border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  padding: 9px 12px;
-  min-height: 42px;
+  background-color: #fbfcfe;
+  border: 1px solid #d5d9e3;
+  border-radius: 10px;
+  padding: 10px 14px;
+  min-height: 44px;
   width: 100%;
+  box-shadow: inset 0 1px 2px rgba(20, 21, 26, 0.04);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
 }
-textarea {
-  resize: vertical;
-  line-height: 1.45;
+:where(input, textarea)::placeholder {
+  color: #9a9eab;
 }
-input:focus-visible,
-select:focus-visible,
-textarea:focus-visible {
+:where(input:not([type='checkbox'], [type='radio']), select, textarea):hover:not(:disabled, :focus) {
+  border-color: #b9bfcc;
+  background-color: #fff;
+}
+input:not([type='checkbox'], [type='radio']):focus,
+select:focus,
+textarea:focus {
   outline: none;
+  background-color: #fff;
   border-color: var(--primary);
   box-shadow: var(--focus);
 }
-fieldset:disabled input,
-fieldset:disabled select,
-fieldset:disabled textarea {
-  background: #f6f7fa;
-  color: #4b4e59;
+:where(textarea) {
+  resize: vertical;
+  line-height: 1.5;
+  min-height: 88px;
 }
-.has-error input,
-.has-error textarea {
+/* Lists: our own chevron, the same in every browser. */
+:where(select) {
+  appearance: none;
+  padding-right: 40px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%236b6e79' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 14px center;
+  cursor: pointer;
+}
+:where(input[type='number']) {
+  font-variant-numeric: tabular-nums;
+}
+:where(input:not([type='checkbox'], [type='radio']), select, textarea):disabled,
+fieldset:disabled :where(input, select, textarea) {
+  background-color: #f1f3f7;
+  color: #6b6e79;
+  border-color: #e3e6ec;
+  box-shadow: none;
+  cursor: not-allowed;
+}
+.has-error :where(input, select, textarea),
+:where(input, select, textarea)[aria-invalid='true'] {
   border-color: var(--danger);
+  background-color: #fffafa;
+}
+.has-error :where(input, select, textarea):focus {
+  box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.2);
+}
+/* Checkboxes and radios in the portal's blue, a little larger. */
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--primary);
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  flex: none;
+  cursor: pointer;
 }
 .field-hint {
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--muted);
+  line-height: 1.4;
 }
 .field-error {
   font-size: 13px;
@@ -972,7 +1071,7 @@ fieldset:disabled textarea {
 }
 .dialog {
   background: #fff;
-  border-radius: 22px;
+  border-radius: 10px;
   box-shadow: var(--shadow-lg);
   width: 100%;
   max-height: calc(100vh - 40px);
@@ -1177,6 +1276,7 @@ fieldset:disabled textarea {
     padding: 18px 10px;
   }
   .brand > span:last-child,
+  .brand-logo .brand-sub,
   .nav-link span,
   .who,
   .tz-note {
@@ -1185,6 +1285,22 @@ fieldset:disabled textarea {
   .brand {
     justify-content: center;
     padding: 0;
+  }
+  .brand-logo {
+    align-items: center;
+  }
+  .brand-logo-img {
+    width: 56px;
+  }
+  .nav-group-head {
+    display: none;
+  }
+  .nav-group-items {
+    display: grid;
+  }
+  .nav-link,
+  .nav-group-items .nav-link {
+    padding: 10px 0;
   }
   .nav-link {
     justify-content: center;
@@ -1402,7 +1518,7 @@ fieldset:disabled textarea {
 .offer-card {
   text-align: left;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 8px;
   padding: 0;
   background: #fff;
   cursor: pointer;
@@ -1418,7 +1534,7 @@ fieldset:disabled textarea {
   color: #fff;
   padding: 16px;
   min-height: 110px;
-  border-radius: 14px 14px 0 0;
+  border-radius: 8px 8px 0 0;
 }
 .offer-preview-lg {
   border-radius: 14px;
@@ -1530,7 +1646,7 @@ tr.clickable {
 .stat {
   background: #fff;
   border: 1px solid var(--border);
-  border-radius: 14px;
+  border-radius: 8px;
   padding: 14px 16px;
 }
 .stat-value {
@@ -1840,30 +1956,17 @@ tr.clickable {
   font-size: 10px;
   font-weight: 700;
 }
+/* The shared field style, with room for the icon on the left. */
 .input-icon input {
-  font: inherit;
-  color: var(--text);
-  background: #fff;
-  border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  padding: 9px 12px 9px 40px;
-  min-height: 42px;
-  width: 100%;
+  padding-left: 40px;
 }
 .form-grid .field {
   align-content: start;
 }
 .input-icon select {
-  font: inherit;
-  color: var(--text);
-  background: #fff;
-  border: 1px solid var(--border-strong);
-  border-radius: 12px;
-  padding: 9px 40px 9px 40px;
-  min-height: 42px;
-  width: 100%;
-  appearance: none;
-  cursor: pointer;
+  padding-left: 40px;
+  /* Its own chevron is drawn by .input-icon-end. */
+  background-image: none;
 }
 .input-icon > svg.input-icon-end {
   left: auto;
@@ -1916,7 +2019,7 @@ tr.clickable {
 .operator-sub {
   display: block;
   font-size: 12px;
-  color: var(--hero-muted);
+  color: var(--muted);
 }
 .count-badge {
   display: inline-block;
@@ -2032,7 +2135,7 @@ tr.clickable {
   gap: 3px;
   padding: 11px 13px;
   border: 1px solid var(--border);
-  border-radius: 12px;
+  border-radius: 8px;
   min-width: 0;
 }
 .kpi .stat-value {
@@ -2395,7 +2498,7 @@ tr.clickable {
 .table-card {
   background: var(--card);
   border: 1px solid #e6e8ee;
-  border-radius: 14px;
+  border-radius: 8px;
   box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
   overflow: hidden;
 }
@@ -2668,4 +2771,98 @@ tr.clickable {
 }
 .amount-out {
   color: var(--text);
+}
+
+/* EcoSure claim check findings */
+.finding {
+  padding: 6px 10px;
+  border-left: 3px solid var(--border, #d8dae3);
+  margin-bottom: 6px;
+  border-radius: 4px;
+}
+.finding-alert {
+  border-left-color: #c0392b;
+  background: #fdf1f0;
+}
+.finding-warn {
+  border-left-color: #c98a00;
+  background: #fff8e6;
+}
+.finding-info {
+  background: #f5f6fa;
+}
+
+.chip-role-ecosure {
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+}
+.tab-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 12px;
+}
+.store-status {
+  margin-top: 12px;
+}
+
+/* Top bar: "Section › Page" above the page title. */
+.topbar-main {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  gap: 2px;
+}
+.topbar-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.topbar-crumbs strong {
+  color: var(--text);
+  font-weight: 700;
+}
+.topbar-crumbs svg {
+  color: #a3a6b0;
+}
+
+/* Adverts */
+.advert-thumb {
+  width: 120px;
+  aspect-ratio: 3;
+  object-fit: cover;
+  border-radius: 8px;
+  display: block;
+  background: var(--border);
+}
+.advert-banner-lg {
+  width: 100%;
+  aspect-ratio: 3;
+  object-fit: cover;
+  border-radius: 8px;
+  display: block;
+  margin-bottom: 12px;
+}
+.advert-banner-empty {
+  aspect-ratio: 3;
+  border: 2px dashed var(--border-strong);
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+  font-size: 13.5px;
+  margin-bottom: 12px;
+  text-align: center;
+  padding: 12px;
+}
+.advert-link {
+  white-space: nowrap;
+}
+.advert-period {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 16px 0 8px;
 }

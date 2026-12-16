@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { AppError } from '../src/errors'
 import { MockSms } from '../src/notify/gateways'
+import { redeem } from '../src/services/atm'
 import { balanceOf, chatByTitle, N, startTestServer, type TestServer } from './helpers'
 
 let t: TestServer
@@ -9,7 +11,16 @@ let palesa: { token: string; user: any }
 let admin: string
 const withdraw = (amount: number, token = lerato.token) =>
   t.call('POST', '/v1/atm/withdrawals', { amount, pin: '1234', clientId: crypto.randomUUID() }, token)
-const atm = (body: Record<string, unknown>) => t.call('POST', '/admin/v1/atm/redeem', { msisdn: N.lerato, atm: 'Kingsway ATM', ...body }, admin)
+/** What a partner bank's ATM switch will do: pay out with number + code + amount (no portal simulator any more). */
+const atm = async (body: Record<string, unknown>): Promise<{ status: number; body: any }> => {
+  try {
+    const w = await redeem(t.server.ctx, { msisdn: N.lerato, atm: 'Kingsway ATM', ...body } as Parameters<typeof redeem>[1])
+    return { status: 200, body: JSON.parse(JSON.stringify(w)) }
+  } catch (e) {
+    if (e instanceof AppError) return { status: e.statusCode, body: { error: { code: e.code } } }
+    throw e
+  }
+}
 
 beforeAll(async () => {
   t = await startTestServer({ sms })

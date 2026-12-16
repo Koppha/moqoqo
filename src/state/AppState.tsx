@@ -27,7 +27,6 @@ export interface State {
   /** When the connection last went down (ms); null while online. The app starts offline until it connects. */
   offlineSince: number | null
   // Local-only features, not on the server yet.
-  taxi: { fare: number; taps: number; total: number; recent: number[] }
   toast: string | null
 }
 
@@ -49,8 +48,6 @@ export type Action =
   | { type: 'config'; config: AppConfig }
   | { type: 'maintenanceHit'; maintenance: Maintenance | null }
   | { type: 'online'; online: boolean }
-  | { type: 'taxiTap' }
-  | { type: 'taxiFare'; fare: number }
   | { type: 'toast'; text: string | null }
 
 const initial: State = {
@@ -67,7 +64,6 @@ const initial: State = {
   maintenanceHit: null,
   online: false,
   offlineSince: Date.now(),
-  taxi: { fare: 18, taps: 47, total: 846, recent: [18, 18, 18, 18] },
   toast: null,
 }
 
@@ -145,12 +141,6 @@ function reducer(s: State, a: Action): State {
       return { ...s, maintenanceHit: a.maintenance }
     case 'online':
       return { ...s, online: a.online, offlineSince: a.online ? null : s.offlineSince ?? Date.now() }
-    case 'taxiTap': {
-      const t = s.taxi
-      return { ...s, taxi: { ...t, taps: t.taps + 1, total: t.total + t.fare, recent: [...t.recent, t.fare].slice(-8) } }
-    }
-    case 'taxiFare':
-      return { ...s, taxi: { ...s.taxi, fare: a.fare } }
     case 'toast':
       return { ...s, toast: a.text }
   }
