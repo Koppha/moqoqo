@@ -7,7 +7,8 @@ import type { Ctx } from '../context'
 import { validation } from '../errors'
 import { authAdmin, authUser, noContent, parse, zAmount, zClientId, zId, zPin } from '../http'
 import { addCard, confirmTopup, listCards, removeCard, startTopup } from '../services/cards'
-import { listAccounts, lookupAccount, removeAccount, sendToBank } from '../services/banking'
+import { addAccount, listAccounts, lookupAccount, removeAccount, sendToBank } from '../services/banking'
+import { checkPin } from '../services/pins'
 import { setSetting } from '../services/maintenance'
 import { getTariff } from '../services/tariff'
 import { audit } from './admin'
@@ -64,6 +65,14 @@ export async function cardBankRoutes(app: FastifyInstance, ctx: Ctx) {
   })
 
   app.get('/v1/bank-accounts', auth, async (req) => listAccounts(ctx.db, req.user))
+
+  // Add a bank account without sending money (EcoCash Business › Add bank account). PIN, like any new beneficiary.
+  app.post('/v1/bank-accounts', auth, async (req, reply) => {
+    const body = parse(z.object({ bankCode: z.string().max(10), accountNumber: z.string().max(30), pin: zPin }), req.body)
+    await checkPin(ctx.db, req.user, body.pin)
+    reply.code(201)
+    return addAccount(ctx, req.user, body.bankCode, body.accountNumber)
+  })
 
   app.delete('/v1/bank-accounts/:id', auth, async (req, reply) => {
     const { id } = parse(z.object({ id: zId }), req.params)

@@ -45,11 +45,16 @@ export const MINI_APPS: MiniApp[] = [
   { id: 'airtime', section: 'bills', icon: 'call', color: '#16A34A', href: { pathname: '/service/[id]', params: { id: 'svc-airtime' } }, isNew: true, home: 3, homeOnly: true, service: 'svc-airtime' },
   { id: 'lec', section: 'bills', icon: 'flash', color: '#F59E0B', href: '/lec' },
   { id: 'wasco', section: 'bills', icon: 'water', color: '#0EA5E9', href: { pathname: '/service/[id]', params: { id: 'bill-wasco' } } },
-  { id: 'school', section: 'bills', icon: 'school', color: '#5B2C9F', toast: 'school', home: 8 },
+  { id: 'school', section: 'bills', icon: 'school', color: '#5B2C9F', href: '/school', isNew: true, home: 8 },
   { id: 'society', section: 'community', icon: 'people', color: '#0F766E', href: '/society', isNew: true, home: 7 },
   { id: 'donate', section: 'community', icon: 'heart-circle', color: '#DB2777', href: '/donate', isNew: true },
   { id: 'burial', section: 'community', icon: 'people-circle', color: '#6B7280', toast: 'burial' },
   { id: 'church', section: 'community', icon: 'heart', color: '#DB2777', toast: 'church' },
+  { id: 'rides', section: 'lifestyle', icon: 'car', color: '#111827', href: '/rides', isNew: true, home: 4 },
+  { id: 'food', section: 'lifestyle', icon: 'fast-food', color: '#DC2626', href: '/food', isNew: true },
+  { id: 'tickets', section: 'lifestyle', icon: 'ticket', color: '#EA580C', href: '/tickets', isNew: true },
+  { id: 'stays', section: 'lifestyle', icon: 'bed', color: '#7C3AED', href: '/stays', isNew: true },
+  { id: 'esim', section: 'lifestyle', icon: 'airplane', color: '#0284C7', href: '/esim', isNew: true },
   { id: 'business', section: 'business', icon: 'storefront', color: '#5B2C9F', href: '/business', isNew: true },
   { id: 'taxi', section: 'business', icon: 'bus', color: '#E0482F', href: '/taxi' },
   { id: 'softpos', section: 'business', icon: 'storefront', color: '#16A34A', href: '/taxi' },
@@ -59,7 +64,7 @@ export const MINI_APPS: MiniApp[] = [
   { id: 'wool', section: 'more', icon: 'leaf', color: '#65A30D', toast: 'wool' },
 ]
 
-export const SECTION_ORDER: MiniAppSection[] = ['insurance', 'money', 'bills', 'community', 'business', 'more']
+export const SECTION_ORDER: MiniAppSection[] = ['insurance', 'money', 'bills', 'lifestyle', 'community', 'business', 'more']
 
 /** The Home grid: the first apps by `home` order (the last cell is "See all"). */
 export const homeApps = (n: number) =>

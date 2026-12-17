@@ -25,7 +25,14 @@ import { RemittancePage } from './pages/Remittance'
 import { MicroLoansPage } from './pages/MicroLoans'
 import { RewardsPage } from './pages/Rewards'
 import { StopOrdersPage } from './pages/StopOrders'
+import { SchoolsPage } from './pages/Schools'
 import { MarketplacePage } from './pages/Marketplace'
+import { RidesPage } from './pages/Rides'
+import { StaysPage } from './pages/Stays'
+import { FoodPage } from './pages/Food'
+import { FloatPage } from './pages/Float'
+import { TicketsPage } from './pages/Tickets'
+import { EsimPage } from './pages/Esim'
 import { BundlesPage } from './pages/Bundles'
 import { DonatePage } from './pages/Donate'
 import { UssdPage } from './pages/Ussd'
@@ -68,7 +75,13 @@ export function AppRoutes() {
         <Route path="micro-loans" element={<MicroLoansPage />} />
         <Route path="rewards" element={<RewardsPage />} />
         <Route path="stop-orders" element={<StopOrdersPage />} />
+        <Route path="school-fees" element={<SchoolsPage />} />
         <Route path="marketplace" element={<MarketplacePage />} />
+        <Route path="rides" element={<RidesPage />} />
+        <Route path="stays" element={<StaysPage />} />
+        <Route path="food" element={<FoodPage />} />
+        <Route path="tickets" element={<TicketsPage />} />
+        <Route path="travel-esim" element={<EsimPage />} />
         <Route path="bundles" element={<BundlesPage />} />
         <Route path="split-bill" element={<SplitBillPage />} />
         <Route path="societies" element={<SocietiesPage />} />
@@ -87,6 +100,7 @@ export function AppRoutes() {
         <Route path="cases" element={<CasesPage />} />
         <Route path="cases/:id" element={<CasesPage />} />
         <Route path="ai-governance" element={<AiGovernancePage />} />
+        <Route path="float" element={<FloatPage />} />
         <Route path="sign-ins" element={<SignInMonitorPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="audit" element={<AuditPage />} />

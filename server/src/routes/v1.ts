@@ -8,6 +8,7 @@ import type {
   Me,
   MerchantSummary,
   Message,
+  MonthlySpending,
   PublicUser,
   Transaction,
 } from '../../../shared/api'
@@ -31,7 +32,8 @@ import * as paycodes from '../services/paycodes'
 import * as splits from '../services/splits'
 import { checkPin } from '../services/pins'
 import { claimInvites } from '../services/friends'
-import { listTransactions } from '../services/transactions'
+import { listTransactions, monthlySpending } from '../services/transactions'
+import { submitKycForCustomer } from '../services/catalogue'
 import { asUsername, requireByNumberOrUsername, requireWallet, toMe, toPublicUser, type UserRow } from '../services/users'
 
 /**
@@ -196,8 +198,17 @@ export async function v1Routes(app: FastifyInstance, ctx: Ctx) {
   })
 
   app.get('/v1/transactions', auth, async (req): Promise<Transaction[]> => {
-    const { limit } = parse(z.object({ limit: z.coerce.number().int().min(1).max(200).default(50) }), req.query)
-    return listTransactions(ctx.db, req.user.id, limit)
+    const { limit, month } = parse(z.object({
+      limit: z.coerce.number().int().min(1).max(500).optional(),
+      month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional(),
+    }), req.query)
+    // A whole month can hold more than the latest-50 list; without a month the old cap (200) still applies.
+    return listTransactions(ctx.db, req.user.id, Math.min(limit ?? (month ? 500 : 50), month ? 500 : 200), undefined, month)
+  })
+
+  app.get('/v1/transactions/monthly', auth, async (req): Promise<MonthlySpending> => {
+    const { months } = parse(z.object({ months: z.coerce.number().int().min(1).max(24).default(6) }), req.query)
+    return monthlySpending(ctx.db, req.user.id, months)
   })
 
   // ---------- chats ----------
@@ -394,9 +405,26 @@ export async function v1Routes(app: FastifyInstance, ctx: Ctx) {
     return money.registerCustomer(ctx, req.user, body)
   })
 
+  // The agent captures a customer's KYC update for them (ID photos taken by the agent); staff approve it as usual.
+  app.post('/v1/agent/upgrade', agent, async (req, reply) => {
+    const body = parse(z.object({ customerMsisdn: z.string(), values: z.record(z.string(), z.string()), pin: zPin, clientId: zClientId }), req.body)
+    const customer = await requireWallet(ctx.db, normalizeMsisdn(body.customerMsisdn, 'customerMsisdn'))
+    reply.code(201)
+    return submitKycForCustomer(ctx, req.user, customer, body)
+  })
+
   app.get('/v1/agent/summary', agent, async (req): Promise<AgentSummary> => {
     const me = req.user
     const since = startOfMaseruDay()
+    // This month in Lesotho time (UTC+2): its 1st at 00:00.
+    const now = new Date(Date.now() + 2 * 3_600_000)
+    const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1) - 2 * 3_600_000)
+    const [m] = await ctx.db.query<{ in_c: number; out_c: number }>(
+      `SELECT COALESCE(sum(amount_cents) FILTER (WHERE kind = 'cashin' AND from_user_id = $1), 0) AS in_c,
+              COALESCE(sum(amount_cents) FILTER (WHERE kind = 'cashout' AND to_user_id = $1), 0) AS out_c
+       FROM transactions WHERE created_at >= $2 AND (from_user_id = $1 OR to_user_id = $1)`,
+      [me.id, monthStart],
+    )
     const [s] = await ctx.db.query<{ in_n: number; in_c: number; out_n: number; out_c: number }>(
       `SELECT
          count(*) FILTER (WHERE kind = 'cashin' AND from_user_id = $1) AS in_n,
@@ -413,6 +441,7 @@ export async function v1Routes(app: FastifyInstance, ctx: Ctx) {
       cashInToday: { count: s.in_n, total: s.in_c / 100 },
       cashOutToday: { count: s.out_n, total: s.out_c / 100 },
       commissionToday: commissionCents / 100,
+      commissionMonth: Math.round(Number(m.in_c) * AGENT_COMMISSION.cashin + Number(m.out_c) * AGENT_COMMISSION.cashout) / 100,
       recent: await listTransactions(ctx.db, me.id, 20),
     }
   })

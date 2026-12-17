@@ -1,6 +1,8 @@
 // Typed client for the EcoCash Super App admin API (/admin/v1) plus the public /v1/app-config.
 // Contract: ../../shared/api.ts (types only).
 import type { BillCategory, BillCategoryBody,
+  FloatAgentDetail, FloatAgentRow, FloatAgentSettingsBody, FloatRisk, FloatSettings, FloatSettingsBody, FloatSummary,
+  AdminEsimOverview, EsimDestinationBody, EsimPlanBody, EsimSettings,
   UssdSettings,
   Analytics,
   Performance,
@@ -70,6 +72,15 @@ import type { BillCategory, BillCategoryBody,
   BundleNode,
   BundleNodeBody,
   LoyaltyOffer,
+  AdminRide,
+  AdminRideDriver,
+  AdminRideReport,
+  RideSettings,
+  AdminFoodOrder,
+  AdminFoodRestaurant,
+  FoodSettings,
+  FoodSummary,
+  RideSummary,
   MarketOrder,
   MarketProduct,
   MarketSettings,
@@ -133,6 +144,8 @@ import type { BillCategory, BillCategoryBody,
   Feedback,
   ContactSettings,
 } from '../../shared/api'
+import type { AdminTicketEvent, TicketCheckResult, TicketEventBody, TicketReport, TicketSettings, TicketsSummary, TicketTierBody } from '../../shared/api'
+import type { StayAdminProperty, StayBooking, StayPropertyBody, StayReview, StayRoom, StayRoomBody, StaySettings, StaySummary } from '../../shared/api'
 
 /** Empty string = same origin as the portal (served behind the same proxy as the API). */
 export const API_URL: string = (import.meta.env.VITE_API_URL ?? 'http://localhost:4000').replace(/\/+$/, '')
@@ -485,6 +498,27 @@ export const api = {
     update: (id: string, body: BundleNodeBody) => request<BundleNode>('PUT', `${A}/bundles/${encodeURIComponent(id)}`, { body }),
     remove: (id: string) => request<void>('DELETE', `${A}/bundles/${encodeURIComponent(id)}`),
   },
+  rides: {
+    summary: () => request<RideSummary>('GET', `${A}/rides/summary`),
+    settings: () => request<RideSettings>('GET', `${A}/rides/settings`),
+    saveSettings: (body: RideSettings) => request<RideSettings>('PUT', `${A}/rides/settings`, { body }),
+    drivers: (status?: string) => request<{ items: AdminRideDriver[]; counts: Record<string, number> }>('GET', `${A}/rides/drivers`, { query: { status } }),
+    decide: (userId: string, body: { status: 'approved' | 'rejected' | 'suspended'; note?: string }) => request<AdminRideDriver>('POST', `${A}/rides/drivers/${encodeURIComponent(userId)}/decision`, { body }),
+    file: (userId: string, which: 'licence' | 'disc') => requestBlob(`${A}/rides/drivers/${encodeURIComponent(userId)}/files/${which}`),
+    trips: (q: { status?: string; page?: number }) => request<Page<AdminRide> & { counts: Record<string, number> }>('GET', `${A}/rides/trips`, { query: { ...q } }),
+    cancelTrip: (id: string, reason: string) => request<{ ok: true }>('POST', `${A}/rides/trips/${encodeURIComponent(id)}/cancel`, { body: { reason } }),
+    reports: (status?: string) => request<AdminRideReport[]>('GET', `${A}/rides/reports`, { query: { status } }),
+    closeReport: (id: string, resolution: string) => request<{ ok: true }>('POST', `${A}/rides/reports/${encodeURIComponent(id)}/close`, { body: { resolution } }),
+  },
+  food: {
+    summary: () => request<FoodSummary>('GET', `${A}/food/summary`),
+    settings: () => request<FoodSettings>('GET', `${A}/food/settings`),
+    saveSettings: (body: FoodSettings) => request<FoodSettings>('PUT', `${A}/food/settings`, { body }),
+    restaurants: (status?: string) => request<{ items: AdminFoodRestaurant[]; counts: Record<string, number> }>('GET', `${A}/food/restaurants`, { query: { status } }),
+    decide: (id: string, body: { status: 'approved' | 'rejected' | 'suspended'; note?: string }) => request<{ ok: true }>('POST', `${A}/food/restaurants/${encodeURIComponent(id)}/decision`, { body }),
+    orders: (q: { status?: string; page?: number }) => request<Page<AdminFoodOrder> & { counts: Record<string, number> }>('GET', `${A}/food/orders`, { query: { ...q } }),
+    cancel: (id: string, reason: string) => request<{ ok: true }>('POST', `${A}/food/orders/${encodeURIComponent(id)}/cancel`, { body: { reason } }),
+  },
   market: {
     summary: () => request<MarketSummary>('GET', `${A}/market-summary`),
     settings: () => request<MarketSettings>('GET', `${A}/market-settings`),
@@ -493,6 +527,37 @@ export const api = {
     resolve: (id: string, body: { outcome: 'refund' | 'release'; note: string }) => request<MarketOrder>('POST', `${A}/market/orders/${encodeURIComponent(id)}/resolve`, { body }),
     products: (q: { q?: string; page?: number }) => request<Page<MarketProduct>>('GET', `${A}/market/products`, { query: { ...q } }),
     setProductStatus: (id: string, status: 'active' | 'removed') => request<{ ok: true }>('POST', `${A}/market/products/${encodeURIComponent(id)}/status`, { body: { status } }),
+  },
+  stays: {
+    summary: () => request<StaySummary>('GET', `${A}/stays/summary`),
+    settings: () => request<StaySettings>('GET', `${A}/stays/settings`),
+    saveSettings: (body: StaySettings) => request<StaySettings>('PUT', `${A}/stays/settings`, { body }),
+    properties: () => request<StayAdminProperty[]>('GET', `${A}/stays/properties`),
+    createProperty: (body: StayPropertyBody) => request<StayAdminProperty>('POST', `${A}/stays/properties`, { body }),
+    updateProperty: (id: string, body: StayPropertyBody) => request<StayAdminProperty>('PUT', `${A}/stays/properties/${encodeURIComponent(id)}`, { body }),
+    createRoom: (propertyId: string, body: StayRoomBody) => request<StayRoom>('POST', `${A}/stays/properties/${encodeURIComponent(propertyId)}/rooms`, { body }),
+    updateRoom: (id: string, body: StayRoomBody) => request<StayRoom>('PUT', `${A}/stays/rooms/${encodeURIComponent(id)}`, { body }),
+    bookings: (q: { status?: string; page?: number }) => request<Page<StayBooking> & { counts: Record<string, number> }>('GET', `${A}/stays/bookings`, { query: { ...q } }),
+    resolve: (id: string, body: { outcome: 'refund' | 'release'; note: string }) => request<StayBooking>('POST', `${A}/stays/bookings/${encodeURIComponent(id)}/resolve`, { body }),
+    reviews: () => request<StayReview[]>('GET', `${A}/stays/reviews`),
+    hideReview: (id: string, hidden: boolean) => request<{ ok: true }>('POST', `${A}/stays/reviews/${encodeURIComponent(id)}/hide`, { body: { hidden } }),
+  },
+  tickets: {
+    summary: () => request<TicketsSummary>('GET', `${A}/tickets/summary`),
+    settings: () => request<TicketSettings>('GET', `${A}/tickets/settings`),
+    saveSettings: (body: TicketSettings) => request<TicketSettings>('PUT', `${A}/tickets/settings`, { body }),
+    events: () => request<AdminTicketEvent[]>('GET', `${A}/tickets/events`),
+    createEvent: (body: TicketEventBody) => request<AdminTicketEvent>('POST', `${A}/tickets/events`, { body }),
+    updateEvent: (id: string, body: TicketEventBody) => request<AdminTicketEvent>('PUT', `${A}/tickets/events/${encodeURIComponent(id)}`, { body }),
+    addTier: (eventId: string, body: TicketTierBody) => request<AdminTicketEvent>('POST', `${A}/tickets/events/${encodeURIComponent(eventId)}/tiers`, { body }),
+    updateTier: (tierId: string, body: TicketTierBody) => request<AdminTicketEvent>('PUT', `${A}/tickets/tiers/${encodeURIComponent(tierId)}`, { body }),
+    removeTier: (tierId: string) => request<AdminTicketEvent>('DELETE', `${A}/tickets/tiers/${encodeURIComponent(tierId)}`),
+    addStaff: (eventId: string, phone: string) => request<AdminTicketEvent>('POST', `${A}/tickets/events/${encodeURIComponent(eventId)}/staff`, { body: { phone } }),
+    removeStaff: (eventId: string, userId: string) => request<AdminTicketEvent>('DELETE', `${A}/tickets/events/${encodeURIComponent(eventId)}/staff/${encodeURIComponent(userId)}`),
+    refund: (eventId: string, note: string) => request<{ event: AdminTicketEvent; tickets: number; amount: number }>('POST', `${A}/tickets/events/${encodeURIComponent(eventId)}/refund`, { body: { note } }),
+    reports: () => request<TicketReport[]>('GET', `${A}/tickets/reports`),
+    resolveReport: (id: string) => request<{ ok: true }>('POST', `${A}/tickets/reports/${encodeURIComponent(id)}/resolve`, { body: {} }),
+    check: (code: string, checkIn: boolean) => request<TicketCheckResult>('POST', `${A}/tickets/check`, { body: { code, checkIn } }),
   },
   loyalty: {
     settings: () => request<LoyaltySettings>('GET', `${A}/loyalty-settings`),
@@ -520,6 +585,14 @@ export const api = {
 
   authMonitor: (days: number) => request<AuthMonitor>('GET', `${A}/auth-monitor`, { query: { days } }),
 
+  float: {
+    summary: () => request<FloatSummary>('GET', `${A}/float/summary`),
+    agents: (q: { risk?: FloatRisk | ''; query?: string; page?: number; pageSize?: number }) => request<Page<FloatAgentRow>>('GET', `${A}/float/agents`, { query: { ...q } }),
+    agent: (id: string) => request<FloatAgentDetail>('GET', `${A}/float/agents/${encodeURIComponent(id)}`),
+    setAgent: (id: string, body: FloatAgentSettingsBody) => request<FloatAgentDetail>('PUT', `${A}/float/agents/${encodeURIComponent(id)}`, { body }),
+    settings: () => request<FloatSettings>('GET', `${A}/float/settings`),
+    saveSettings: (body: FloatSettingsBody) => request<FloatSettings>('PUT', `${A}/float/settings`, { body }),
+  },
   ai: {
     models: () => request<AiModel[]>('GET', `${A}/ai/models`),
     setModel: (key: AiModelKey, body: AiModelBody) => request<AiModel>('PUT', `${A}/ai/models/${key}`, { body }),
@@ -560,6 +633,17 @@ export const api = {
     broadcast: (body: BroadcastBody) => request<Broadcast>('POST', `${A}/broadcasts`, { body }),
   },
 
+  esim: {
+    overview: () => request<AdminEsimOverview>('GET', `${A}/esim`),
+    saveSettings: (body: EsimSettings) => request<EsimSettings>('PUT', `${A}/esim/settings`, { body }),
+    createDestination: (body: EsimDestinationBody) => request<AdminEsimOverview>('POST', `${A}/esim/destinations`, { body }),
+    updateDestination: (id: string, body: EsimDestinationBody) => request<AdminEsimOverview>('PUT', `${A}/esim/destinations/${encodeURIComponent(id)}`, { body }),
+    removeDestination: (id: string) => request<AdminEsimOverview>('DELETE', `${A}/esim/destinations/${encodeURIComponent(id)}`),
+    createPlan: (destinationId: string, body: EsimPlanBody) => request<AdminEsimOverview>('POST', `${A}/esim/destinations/${encodeURIComponent(destinationId)}/plans`, { body }),
+    updatePlan: (id: string, body: EsimPlanBody) => request<AdminEsimOverview>('PUT', `${A}/esim/plans/${encodeURIComponent(id)}`, { body }),
+    removePlan: (id: string) => request<AdminEsimOverview>('DELETE', `${A}/esim/plans/${encodeURIComponent(id)}`),
+    refund: (id: string, reason: string) => request<AdminEsimOverview>('POST', `${A}/esim/orders/${encodeURIComponent(id)}/refund`, { body: { reason } }),
+  },
   adverts: {
     list: () => request<AdvertWithStats[]>('GET', `${A}/adverts`),
     stats: (id: string, days: number) => request<AdvertReport>('GET', `${A}/adverts/${encodeURIComponent(id)}/stats`, { query: { days } }),
@@ -583,6 +667,10 @@ export const api = {
     settings: () => request<StopOrderSettings>('GET', `${A}/stop-order-settings`),
     saveSettings: (body: StopOrderSettings) => request<StopOrderSettings>('PUT', `${A}/stop-order-settings`, { body }),
     summary: () => request<StopOrderSummary>('GET', `${A}/stop-order-summary`),
+  },
+  schools: {
+    get: () => request<import('../../shared/api').SchoolsSettings>('GET', `${A}/schools`),
+    save: (body: import('../../shared/api').SchoolsSettings) => request<import('../../shared/api').SchoolsSettings>('PUT', `${A}/schools`, { body }),
   },
   places: {
     list: () => request<Place[]>('GET', `${A}/places`),

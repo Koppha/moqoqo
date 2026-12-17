@@ -9,8 +9,16 @@ import { FORM_MAX } from '../lib/layout'
 import { useAppState } from '../state/AppState'
 import { colors } from '../theme'
 
-/** The merchant's fixed QR (no amount): printed at the till; customers scan it and type the amount. */
+/**
+ * The business's fixed QR (no amount). Merchants print it at the till; customers scan it and type the amount.
+ * Agents show it for cash out: the customer scans it and approves the cash-out the agent started.
+ */
 export default function MyQr() {
+  return <MyQrView />
+}
+
+/** Also the My QR tab of EcoCash Business (no back button there). */
+export function MyQrView({ inTab = false }: { inTab?: boolean }) {
   const t = useT()
   const { state } = useAppState()
   const { fail } = useMoqoqo()
@@ -34,18 +42,18 @@ export default function MyQr() {
   }
   return (
     <Screen>
-      <Header title={t.receive.myQr} />
+      <Header title={t.receive.myQr} back={!inTab} />
       <Card style={s.card}>
         <Text style={s.name}>{me.businessName ?? me.name}</Text>
         <Text style={s.code}>{t.receive.merchantCode(me.code)}</Text>
-        <QrCode value={`moqoqo://pay?m=${me.code}`} size={260} label={t.receive.myQr} />
+        <QrCode value={`moqoqo://pay?m=${encodeURIComponent(me.code)}`} size={260} label={t.receive.myQr} />
         <Text style={s.hint}>{t.receive.myQrHint}</Text>
       </Card>
-      <View style={s.print}>
+      {me.role !== 'agent' && <View style={s.print}>
         <Text style={s.printTitle}>{t.receive.printTitle}</Text>
         <Button label={printing === 'a4' ? t.receive.printing : t.receive.printPoster} icon="print-outline" disabled={!!printing} onPress={() => print('a4')} />
         <Button label={printing === 'a6' ? t.receive.printing : t.receive.printSticker} icon="pricetag-outline" variant="ghost" disabled={!!printing} onPress={() => print('a6')} />
-      </View>
+      </View>}
     </Screen>
   )
 }

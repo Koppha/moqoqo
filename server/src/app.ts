@@ -27,6 +27,7 @@ import { supportAdminRoutes } from './routes/support'
 import { createAtmSweeper } from './services/atm'
 import { createStopOrderSweeper } from './services/stopOrders'
 import { stopOrderRoutes } from './routes/stopOrders'
+import { schoolRoutes } from './routes/schools'
 import { createLoanSweeper } from './services/societyLoans'
 import { createSplitSweeper } from './services/splits'
 import { recordBlocked, RiskBlocked } from './services/risk'
@@ -47,7 +48,13 @@ import { createMicroLoanSweeper } from './services/microLoans'
 import { loanRoutes } from './routes/loans'
 import { rewardRoutes } from './routes/rewards'
 import { advertRoutes } from './routes/adverts'
+import { esimRoutes } from './routes/esim'
 import { marketRoutes } from './routes/marketplace'
+import { ticketRoutes } from './routes/tickets'
+import { rideRoutes } from './routes/rides'
+import { stayRoutes } from './routes/stays'
+import { foodRoutes } from './routes/food'
+import { floatRoutes } from './routes/float'
 import { createMarketSweeper } from './services/marketplace'
 import { createLoyaltySweeper } from './services/loyalty'
 import { AppStoreStats, GooglePlayStats, type StoreSource } from './gateways/stores'
@@ -336,6 +343,7 @@ export async function buildApp(opts: { config: Config; db: Db; logger?: boolean 
   await placesRoutes(app, ctx, () => configWatcher.check(true))
   await billRoutes(app, ctx)
   await stopOrderRoutes(app, ctx)
+  await schoolRoutes(app, ctx)
   await notificationRoutes(app, ctx)
   await notificationAdminRoutes(app, ctx)
   await serviceRoutes(app, ctx)
@@ -356,7 +364,13 @@ export async function buildApp(opts: { config: Config; db: Db; logger?: boolean 
   await loanRoutes(app, ctx, lender)
   await rewardRoutes(app, ctx)
   await advertRoutes(app, ctx)
+  await esimRoutes(app, ctx)
   await marketRoutes(app, ctx)
+  await ticketRoutes(app, ctx)
+  await rideRoutes(app, ctx)
+  await stayRoutes(app, ctx)
+  await foodRoutes(app, ctx)
+  await floatRoutes(app, ctx)
   await staffRoutes(app, ctx)
 
   app.addHook('onClose', async () => {

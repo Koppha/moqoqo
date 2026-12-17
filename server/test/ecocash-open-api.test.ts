@@ -157,3 +157,70 @@ describe('the live wallet with money switched off', () => {
     }
   })
 })
+
+describe('the ETL OpenApi gateway (one address, /Token sign-in)', () => {
+  const GATEWAY: NonNullable<Config['ecocash']> = {
+    ...LIVE, walletUrl: 'http://gw.test:8086', servicesUrl: 'http://gw.test:8086', layout: 'gateway', authorization: '',
+    token: { username: 'esa', password: 'pw-secret', grantType: 'password' },
+  }
+  const make = () => {
+    const calls: { url: string; auth?: string; body: any }[] = []
+    let issued = 0
+    let reject = false
+    const fetchFn = (async (url: string, init: any) => {
+      if (url.endsWith('/Token')) {
+        const form = init.body as FormData
+        issued++
+        calls.push({ url, body: Object.fromEntries(form.entries()) })
+        return new Response(JSON.stringify({ access_token: `tok${issued}`, token_type: 'bearer', expires_in: 3600 }), { status: 200 })
+      }
+      const auth = init.headers.Authorization
+      calls.push({ url, auth, body: JSON.parse(init.body) })
+      if (reject) { reject = false; return new Response('', { status: 401 }) }
+      return new Response(JSON.stringify({ txnstatus: '200', txnid: 'GW1', balance: '12.50', message: 'ok' }), { status: 200 })
+    }) as unknown as typeof fetch
+    const logs: any[] = []
+    const api = new EcoCashOpenApi(GATEWAY, fetchFn, (l) => logs.push(l))
+    return { api, calls, logs, rejectNext: () => { reject = true }, issued: () => issued }
+  }
+
+  it('signs in once, sends the Bearer token and puts each operation where the gateway has it', async () => {
+    const g = make()
+    await g.api.balance('+26662000021', '1969')
+    await g.api.cashIn('+26662000021', '+26662555010', '1969', 1000)
+    await g.api.cashOut('+26662000021', 'AG-0001', '1969', 500)
+    await g.api.schoolFee('+26662000021', '1969', '2001', 'ST-1', 'B-1', 25000)
+    await g.api.recharge('+26662000021', 10)
+    await g.api.numberStatus('+26662000021')
+    const urls = g.calls.map((c) => c.url)
+    expect(urls).toEqual([
+      'http://gw.test:8086/Token',
+      'http://gw.test:8086/openapi/BalanceEnquiry',
+      'http://gw.test:8086/openapi/Cashin',
+      'http://gw.test:8086/openapi/Cashout',
+      'http://gw.test:8086/api/SchoolFee',
+      'http://gw.test:8086/pas/Recharge',
+      'http://gw.test:8086/pas/QueryNumberStatus',
+    ])
+    expect(g.issued()).toBe(1)
+    expect(g.calls[0].body).toEqual({ grant_type: 'password', username: 'esa', password: 'pw-secret' })
+    expect(g.calls.slice(1).every((c) => c.auth === 'Bearer tok1')).toBe(true)
+    expect(g.calls[1].body).toMatchObject({ msisdn: '26662000021', pin: '1969' })
+    expect(g.calls[5].body).toMatchObject({ number: 26662000021, amount: 10 })
+    // Neither the password, the token nor a PIN is ever logged.
+    const logged = JSON.stringify(g.logs)
+    expect(logged).not.toContain('pw-secret')
+    expect(logged).not.toContain('tok1')
+    expect(logged).not.toContain('1969')
+  })
+
+  it('signs in again once when the gateway says 401', async () => {
+    const g = make()
+    await g.api.balance('+26662000021', '1969')
+    g.rejectNext()
+    const r = await g.api.balance('+26662000021', '1969')
+    expect(r.balanceCents).toBe(1250)
+    expect(g.issued()).toBe(2)
+    expect(g.calls.at(-1)!.auth).toBe('Bearer tok2')
+  })
+})

@@ -23,6 +23,13 @@ export const MODEL_DEFAULTS: Record<ConfigurableModel, { mode: AiModelMode; para
   claim_check: { mode: 'active', params: { recentMemberDays: 60, simSwapDays: 30 } },
   lapse_prevention: { mode: 'active', params: { daysBefore: 3, lastCallDays: 7 } },
   loan_score: { mode: 'active', params: { maxLimit: 2000, minScore: 30 } },
+  float_optimizer: {
+    mode: 'active',
+    params: {
+      historyWeeks: 8, smoothingPct: 40, horizonHours: 24, minFloat: 500, safetyBufferPct: 120, idleFactorPct: 250, idleMinAmount: 2000,
+      shortfallHours: 6, paydayUpliftPct: 130, holidayUpliftPct: 120, targetHour: 7, sweepMinutes: 30,
+    },
+  },
 }
 
 export interface ModelConfig { key: ConfigurableModel; version: number; mode: AiModelMode; params: Record<string, number> }

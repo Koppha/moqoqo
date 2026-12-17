@@ -93,6 +93,12 @@ export async function removeAccount(q: Queryable, me: UserRow, id: string): Prom
   if (!rows.length) throw notFound('Bank account not found')
 }
 
+/** Adds a bank account without sending money (Business › Add bank account): the bank confirms the holder's name first. */
+export async function addAccount(ctx: Ctx, me: UserRow, bankCode: string, accountNumber: string): Promise<BankAccount> {
+  const found = await lookupAccount(ctx, bankCode, accountNumber)
+  return saveAccount(ctx.db, me, found.bankCode, found.accountNumber, found.accountName)
+}
+
 async function saveAccount(q: Queryable, me: UserRow, bankCode: string, accountNumber: string, accountName: string): Promise<BankAccount> {
   const [row] = await q.query<AccountRow>(
     `INSERT INTO bank_accounts (id, user_id, bank_code, account_number, account_name) VALUES ($1, $2, $3, $4, $5)

@@ -35,6 +35,9 @@ export const KIND_LABEL: Record<Kind, string> = {
   market_payout: 'Marketplace payout',
   market_refund: 'Marketplace refund',
   market_fee: 'Marketplace commission',
+  ride: 'Ride fare (held)',
+  ride_payout: 'Ride driver payout',
+  ride_refund: 'Ride fare back',
 }
 
 /** Money in (green), out to cash or banks (red), payments (blue), sales (purple), bills and services (orange). */
@@ -43,6 +46,7 @@ const KIND_TONE: Record<Kind, Tone> = {
   merchant: 'purple', bill: 'orange', service: 'orange', topup: 'orange', ecosure: 'amber',
   cashin: 'green', claim: 'green', atm_refund: 'green', loan: 'green', loan_repay: 'orange', loyalty: 'green', market_payout: 'green', market_refund: 'green',
   market: 'purple', market_fee: 'grey',
+  ride: 'blue', ride_payout: 'green', ride_refund: 'green',
   cashout: 'red', atm: 'red', withdraw: 'red',
   float: 'grey', register: 'grey', fee: 'grey',
 }

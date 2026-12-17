@@ -1,5 +1,5 @@
 import { router } from 'expo-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import {
   localNumber, nextStopOrderDate, STOP_ORDER_FREQUENCIES, STOP_ORDER_KINDS,
@@ -72,7 +72,11 @@ export default function NewStopOrder() {
   const [warnDays, setWarnDays] = useState<number[]>([7, 1])
   const [busy, setBusy] = useState(false)
 
+  // Loaded once. (Re-running would put Pay and Who to pay back to the first choice after every tap.)
+  const loaded = useRef(false)
   useEffect(() => {
+    if (loaded.current) return
+    loaded.current = true
     api<StopOrderOptions>('/v1/stop-orders/options').then((o) => {
       setOptions(o)
       const firstKind = STOP_ORDER_KINDS.find((k) => o.kinds[k])
@@ -203,15 +207,15 @@ export default function NewStopOrder() {
       <TextInput style={s.input} value={name} onChangeText={setName} maxLength={40} placeholder={so.namePh} placeholderTextColor={colors.muted} accessibilityLabel={so.nameLabel} />
 
       <Text style={s.label}>{so.pay}</Text>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.row}>
+      <View style={s.wrap}>
         {kinds.map((k) => chip(kind === k, kindLabel[k], () => setKind(k), k))}
-      </ScrollView>
+      </View>
 
       {kind === 'bill' && (
         <>
           <Text style={s.label}>{so.biller}</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.row}>
-            {(options?.billers ?? []).map((b) => chip(!bill && biller === b.target, L(b.name), () => { setBiller(b.target); setSavedBillId(null) }, b.target))}
+            {(options?.billers ?? []).map((b) => chip(biller === b.target, L(b.name), () => { setBiller(b.target); setSavedBillId(null) }, b.target))}
           </ScrollView>
           <Text style={s.label}>{so.account}</Text>
           <TextInput style={s.input} value={bill ? bill.account : account} onChangeText={(v) => { setAccount(v); setSavedBillId(null) }} maxLength={40}
@@ -219,7 +223,7 @@ export default function NewStopOrder() {
           {bills.length > 0 && (
             <>
               <Text style={s.small}>{so.savedAccounts}</Text>
-              <View style={s.wrap}>{bills.map((b) => chip(savedBillId === b.id, `${b.nickname} · ${L(b.billerName)}`, () => setSavedBillId(savedBillId === b.id ? null : b.id), b.id))}</View>
+              <View style={s.wrap}>{bills.map((b) => chip(savedBillId === b.id, `${b.nickname} · ${L(b.billerName)}`, () => { if (savedBillId === b.id) setSavedBillId(null); else { setSavedBillId(b.id); setBiller(b.target) } }, b.id))}</View>
             </>
           )}
         </>

@@ -317,6 +317,50 @@ export async function submit(ctx: Ctx, me: UserRow, id: string, body: { values: 
   })
 }
 
+/**
+ * An agent sends a customer's KYC update for them (EcoCash Business › Upgrade): the agent fills in the KYC service's
+ * fields and takes the ID photos; the request is the customer's (staff approve it in the portal as usual, which raises
+ * the wallet to tier 2) and says which agent captured it. The agent's PIN confirms. Only the KYC service.
+ */
+export async function submitKycForCustomer(
+  ctx: Ctx,
+  agent: UserRow,
+  customer: UserRow,
+  body: { values: ServiceValues; pin: string; clientId: string },
+): Promise<ServiceResult> {
+  const [done] = await ctx.db.query<{ result: ServiceResult }>('SELECT result FROM service_submissions WHERE user_id = $1 AND client_id = $2', [agent.id, body.clientId])
+  if (done) return done.result
+  const [row] = await ctx.db.query<{ id: string }>(`SELECT id FROM services WHERE code = 'KYC' AND enabled`)
+  if (!row) throw notFound('KYC updates are switched off')
+  const def = await requireService(ctx.db, row.id, { enabledOnly: true })
+  if (customer.kyc_tier >= 2) throw validation(`${customer.name}'s wallet is already on tier 2`)
+  const p = await price(ctx, def, body.values)
+  await checkPin(ctx.db, agent, body.pin)
+  const shown = [...lines(def, p.values), { label: 'Captured by agent', value: `${agent.business_name ?? agent.name}${agent.code ? ` (${agent.code})` : ''}` }]
+  const files = def.fields.filter((f) => f.type === 'image' && p.values[f.key]).map((f) => ({ key: f.key, label: f.label.en, uploadId: p.values[f.key] }))
+  return ctx.tx(async (q) => {
+    // The agent took the photos, so they are the agent's uploads.
+    await requireOwnUploads(q, agent.id, files.map((f) => ({ label: f.label, uploadId: f.uploadId })))
+    await markUsed(q, files.map((f) => f.uploadId))
+    const [pending] = await q.query(`SELECT 1 FROM service_requests WHERE user_id = $1 AND service_id = $2 AND status = 'pending'`, [customer.id, def.id])
+    if (pending) throw new AppError('CONFLICT', `${customer.name} already has a KYC update waiting to be checked`)
+    const [{ n }] = await q.query<{ n: string }>(`SELECT nextval('service_request_seq') AS n`)
+    const reference = `SR-${new Date().getFullYear()}-${String(n).padStart(5, '0')}`
+    const reqId = newId()
+    await q.query(
+      `INSERT INTO service_requests (id, reference, user_id, service_id, service_name, lines, files) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [reqId, reference, customer.id, def.id, JSON.stringify(def.name), JSON.stringify(sealJson(shown)), JSON.stringify(files)],
+    )
+    const request = await loadRequest(q, reqId)
+    const result: ServiceResult = { reference, request, lines: shown }
+    await q.query(
+      `INSERT INTO service_submissions (id, user_id, client_id, service_id, reference, request_id, result) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [newId(), agent.id, body.clientId, def.id, reference, reqId, JSON.stringify(result)],
+    )
+    return result
+  })
+}
+
 // ---------- requests (e.g. Update KYC) ----------
 
 export interface RequestRow {

@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import { ussdDialString } from '../../shared/api'
+import { RecentPayees } from '../components/RecentPayees'
 import { SavedAccounts } from '../components/SavedAccounts'
 import { Avatar, Button, Card, Header, Screen } from '../components/ui'
 import { UssdFallback } from '../components/UssdFallback'
@@ -41,6 +42,7 @@ export default function Lec() {
       </Card>
       <View style={{ marginTop: 10 }}>
         <SavedAccounts target="lec" value={meter.replace(/\s/g, '')} onPick={setTyped} />
+        <RecentPayees group="lec" icon="flash-outline" selectedKey={meter.replace(/\s/g, '')} onPick={(p) => { setTyped(p.key); setOwn(p.amount ? String(p.amount) : '') }} />
       </View>
       <UssdFallback fn="lec" values={{ meter }} details={[t.ussd.meter(meter)]} />
       <Text style={l.choose}>{t.lec.choose}</Text>

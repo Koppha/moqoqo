@@ -121,15 +121,20 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           timeoutMs: 8000,
         }
       : null,
-    ecocash: env.ECOCASH_WALLET_URL?.trim()
+    ecocash: env.ECOCASH_GATEWAY_URL?.trim() || env.ECOCASH_WALLET_URL?.trim()
       ? (() => {
+          // One gateway address (8086: /openapi, /pas, /api and a /Token sign-in) wins over the split wallet/services pair.
+          const gateway = env.ECOCASH_GATEWAY_URL?.trim() || null
+          const username = env.ECOCASH_USERNAME?.trim() || ''
           const list = (v: string | undefined, d: string) => (v?.trim() || d).split(',').map((x) => x.trim()).filter(Boolean)
           const secret = env.ECOCASH_CALLBACK_SECRET?.trim() || null
           const algo = env.ECOCASH_CHECKSUM_ALGORITHM?.trim()
           const merchantPay = env.ECOCASH_MERCHANT_PAY?.trim()
           return {
-            walletUrl: env.ECOCASH_WALLET_URL!.trim(),
-            servicesUrl: env.ECOCASH_SERVICES_URL?.trim() || null,
+            walletUrl: gateway ?? env.ECOCASH_WALLET_URL!.trim(),
+            servicesUrl: gateway ?? (env.ECOCASH_SERVICES_URL?.trim() || null),
+            layout: (gateway ? 'gateway' : 'split') as 'gateway' | 'split',
+            token: username ? { username, password: env.ECOCASH_PASSWORD ?? '', grantType: env.ECOCASH_GRANT_TYPE?.trim() || 'password' } : null,
             vendorCode: env.ECOCASH_VENDOR_CODE?.trim() ?? '',
             apiKey: env.ECOCASH_API_KEY?.trim() ?? '',
             authorization: env.ECOCASH_AUTHORIZATION?.trim() ?? '',

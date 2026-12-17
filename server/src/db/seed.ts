@@ -231,6 +231,16 @@ export async function ensureDemoBusinessOwners(q: Queryable) {
       [newId(), hash, salt, LERATO_ID],
     )
   }
+  // Demo school (School fees): a merchant like any other; the portal's school list points at its code.
+  const [school] = await q.query(`SELECT 1 FROM users WHERE code = '2001'`)
+  if (!school) {
+    const { hash, salt } = await hashSecret(SEED_PIN)
+    await q.query(
+      `INSERT INTO users (id, msisdn, name, role, business_name, code, kyc_tier, pin_hash, pin_salt, created_at)
+       VALUES ($1, '+26662888031', 'Bursar · Lesotho High School', 'merchant', 'Lesotho High School', '2001', 2, $2, $3, now() - interval '30 days')`,
+      [newId(), hash, salt],
+    )
+  }
 }
 
 /** Creates the first admin when there is none. Returns the generated password (printed once by the caller). */

@@ -473,6 +473,8 @@ export interface Transaction {
   kind: 'send' | 'mpho' | 'request' | 'bill' | 'merchant' | 'tap' | 'qr' | 'cashin' | 'cashout' | 'float' | 'register' | 'ecosure' | 'claim'
     | 'topup' | 'withdraw' | 'fee' | 'service' | 'atm' | 'atm_refund' | 'loan' | 'loan_repay' | 'loyalty'
     | 'market' | 'market_payout' | 'market_refund' | 'market_fee'
+    /** ride: a ride fare, held when requested. ride_payout: released to the driver (less ETL's commission). ride_refund: back to the passenger. */
+    | 'ride' | 'ride_payout' | 'ride_refund'
   /** Signed from the viewer's side: negative = money out. */
   amount: number
   counterpartyName: string
@@ -570,7 +572,11 @@ export interface BillResult extends MoneyResult { token?: string; units?: string
 /** POST /v1/payments/tap: customer taps a merchant. No PIN at or under NO_PIN_TAP_LIMIT. */
 export interface TapBody { merchantCode: string; amount: number; pin?: string }
 
-/** GET /v1/transactions?limit=50 → Transaction[] (newest first) */
+/** GET /v1/transactions?limit=50 → Transaction[] (newest first). With month=YYYY-MM: that month's (Lesotho time), limit up to 500. */
+/** One month of the wallet, in Lesotho time: money in and out (fees included), and how many transactions. */
+export interface MonthSpend { month: string /* YYYY-MM */; moneyIn: number; moneyOut: number; count: number }
+/** GET /v1/transactions/monthly?months=6 → MonthlySpending: the last N months, oldest first, this month last (empty months included). */
+export interface MonthlySpending { months: MonthSpend[] }
 
 export const NO_PIN_TAP_LIMIT = 200
 export const MAX_TRANSACTION = 10_000
@@ -589,8 +595,12 @@ export interface AgentSummary {
   cashInToday: { count: number; total: number }
   cashOutToday: { count: number; total: number }
   commissionToday: number
+  /** Commission earned this month (Lesotho time), at the placeholder rates. */
+  commissionMonth: number
   recent: Transaction[]
 }
+/** POST /v1/agent/upgrade → ServiceResult: the agent sends a customer's KYC update (values of the KYC service, photos the agent uploaded). Agent's PIN. */
+export interface AgentUpgradeBody { customerMsisdn: string; values: ServiceValues; pin: string; clientId: string }
 
 // ---------- business: merchants ----------
 
@@ -677,6 +687,163 @@ export interface PayIntentBody { pin: string; method: 'qr' | 'code' }
  * POST /v1/payments/merchant → MoneyResult (PIN always). GET /v1/merchants/:code → PublicUser & { code } before paying.
  */
 export interface PayMerchantBody { merchantCode: string; amount: number; pin: string; note?: string }
+
+// ---------- Hotels & stays ----------
+// Hotels, guest houses, lodges and B&Bs in Lesotho, each run by an EcoCash merchant. Dates are Lesotho dates
+// (YYYY-MM-DD); check-out is the morning after the last night. The guest pays the whole stay with the PIN; it is held
+// until check-in (or the auto-release day) and then paid to the property less ETL's commission.
+export type StayPropertyType = 'hotel' | 'guesthouse' | 'lodge' | 'bnb'
+export const STAY_PROPERTY_TYPES: StayPropertyType[] = ['hotel', 'guesthouse', 'lodge', 'bnb']
+export const STAY_AMENITIES = ['wifi', 'parking', 'breakfast', 'restaurant', 'bar', 'pool', 'dstv', 'backup_power', 'airport_shuttle', 'conference', 'laundry', 'fireplace'] as const
+export type StayAmenity = (typeof STAY_AMENITIES)[number]
+export const STAY_DISTRICTS = ['Maseru', 'Leribe', 'Berea', 'Mafeteng', "Mohale's Hoek", 'Quthing', "Qacha's Nek", 'Mokhotlong', 'Thaba-Tseka', 'Butha-Buthe'] as const
+
+export interface StayRoom {
+  id: string
+  propertyId: string
+  name: string // "Standard double"
+  adults: number
+  children: number
+  beds: string // "1 queen bed"
+  price: number // per night
+  weekendPrice?: number // Friday and Saturday nights
+  quantity: number // how many rooms of this type
+  photos: string[]
+  enabled: boolean
+  sort: number
+  /** With dates: rooms of this type free on every night, and the price for the whole stay (one room). */
+  available?: number
+  stayPrice?: number
+}
+
+export interface StayProperty {
+  id: string
+  name: string
+  type: StayPropertyType
+  district: string
+  town: string
+  address: string
+  lat?: number
+  lng?: number
+  phone?: string // the property's public number
+  description: string
+  photos: string[]
+  amenities: StayAmenity[]
+  checkInTime: string // "14:00"
+  checkOutTime: string
+  freeCancelDays: number // free cancellation until this many days before check-in
+  rating: number | null
+  reviews: number
+  fromPrice: number | null // cheapest enabled room, per night
+  published: boolean
+  owner?: { id: string; name: string; code?: string } // portal and host views
+}
+
+/** What the app needs from the portal settings. */
+export interface StayPublicSettings { enabled: boolean; serviceFee: number; lateCancelKeptPercent: number; maxNights: number; maxRooms: number }
+/** GET/PUT /admin/v1/stays/settings. PLACEHOLDERS until ETL confirms. */
+export interface StaySettings extends StayPublicSettings { commissionPercent: number; freeCancelDays: number; autoReleaseDays: number }
+
+export interface StaySearchResult {
+  property: StayProperty
+  /** With dates: the cheapest room type that fits, its average per night, the stay total (all rooms) and rooms left. */
+  roomName?: string
+  perNight?: number
+  total?: number
+  roomsLeft?: number
+}
+/** GET /v1/stays?district=&q=&type=&checkIn=&checkOut=&adults=&rooms=&maxPrice=&amenities=wifi,parking */
+export interface StaySearch { results: StaySearchResult[]; nights: number | null; settings: StayPublicSettings }
+
+export interface StayReview { id: string; rating: number; comment?: string; guestName: string; createdAt: string; hidden?: boolean; propertyId?: string; propertyName?: string }
+/** GET /v1/stays/properties/:id?checkIn=&checkOut=&adults=&rooms= */
+export interface StayPropertyDetail extends StayProperty { rooms: StayRoom[]; reviewList: StayReview[]; nights: number | null; settings: StayPublicSettings }
+
+export type StayBookingStatus = 'confirmed' | 'checked_in' | 'completed' | 'cancelled' | 'no_show' | 'disputed'
+export interface StayBooking {
+  id: string
+  reference: string // ST-000001
+  property: { id: string; name: string; town: string; address: string; phone?: string; lat?: number; lng?: number; checkInTime: string; checkOutTime: string; photo?: string }
+  room: { id: string; name: string }
+  rooms: number
+  checkIn: string
+  checkOut: string
+  nights: number
+  adults: number
+  children: number
+  guestName: string
+  guestPhone?: string
+  requests?: string
+  roomTotal: number
+  fee: number
+  total: number
+  commission: number
+  payout: number
+  status: StayBookingStatus
+  /** The guest's check-in code (guest view only, while it can still be used). Its QR is moqoqo://stay/<code>. */
+  code?: string
+  /** Last day to cancel for free (null when it has passed or the stay can't be cancelled). */
+  freeCancelUntil: string | null
+  canCancel: boolean
+  /** What the guest gets back if they cancel now. */
+  refundIfCancelled: number
+  refunded: number
+  released: boolean
+  disputeReason?: string
+  resolution?: string
+  review?: { rating: number; comment?: string }
+  canReview: boolean
+  mine?: 'guest' | 'host'
+  guest?: PublicUser // host and portal views
+  createdAt: string
+}
+/** POST /v1/stays/bookings → StayBooking (PIN always; money held until check-in) */
+export interface StayBookingBody {
+  propertyId: string; roomId: string; checkIn: string; checkOut: string; rooms: number; adults: number; children: number
+  guestName: string; guestPhone?: string; requests?: string; pin: string; clientId: string
+}
+/** GET /v1/stays/bookings */
+export interface StayTrips { upcoming: StayBooking[]; past: StayBooking[] }
+
+export interface StayBlock { id: string; propertyId: string; roomId: string | null; from: string; to: string; reason?: string }
+/** GET /v1/stays/host: the property side, for the merchant who owns properties (properties is [] when none). */
+export interface StayHost {
+  properties: (StayProperty & { rooms: StayRoom[]; blocks: StayBlock[] })[]
+  arrivals: StayBooking[] // check-in today, not yet checked in
+  inHouse: StayBooking[]
+  departures: StayBooking[] // check-out today
+  upcoming: StayBooking[]
+}
+
+/** Portal. */
+export interface StayPropertyBody {
+  ownerCode: string; name: string; type: StayPropertyType; district: string; town: string; address: string; lat?: number | null; lng?: number | null
+  phone?: string; description: string; photos: string[]; amenities: StayAmenity[]; checkInTime: string; checkOutTime: string; freeCancelDays: number | null; published: boolean
+}
+export interface StayRoomBody { name: string; adults: number; children: number; beds: string; price: number; weekendPrice: number | null; quantity: number; photos: string[]; enabled: boolean; sort: number }
+export interface StayAdminProperty extends StayProperty { rooms: StayRoom[] }
+export interface StaySummary {
+  bookings30d: number; nights30d: number; revenue30d: number; commission30d: number; occupancy30d: number // 0..1
+  held: number; openDisputes: number; properties: number; published: number; rooms: number
+}
+
+// ---------- School fees ----------
+/** A school customers can pay fees to: an EcoCash merchant, with what it calls the payer's reference. */
+export interface School {
+  code: string // its merchant code
+  name: string
+  town?: string
+  referenceLabel: string // "Student number"
+  referenceHint?: string // "On the fees statement, e.g. LHS-0931"
+  referencePattern?: string // a regular expression the reference must match
+  enabled: boolean
+}
+/** GET/PUT /admin/v1/schools. allowOtherMerchants: customers may also type a school's merchant code that isn't listed. */
+export interface SchoolsSettings { allowOtherMerchants: boolean; schools: School[] }
+/** GET /v1/schools → SchoolsList (enabled schools only) */
+export interface SchoolsList { schools: School[]; allowOtherMerchants: boolean }
+/** POST /v1/schools/pay → MoneyResult: a merchant payment with the note "School fees · <reference> · <student>". PIN always. */
+export interface SchoolFeesBody { merchantCode: string; reference: string; studentName?: string; amount: number; pin: string }
 
 // ---------- pay merchant: the customer's payment code (Quick Pay) ----------
 
@@ -798,6 +965,8 @@ export interface BankAccountName { bankCode: string; accountNumber: string; acco
 
 /** A saved bank account (beneficiary). GET /v1/bank-accounts → BankAccount[]; DELETE /v1/bank-accounts/:id → 204. */
 export interface BankAccount { id: string; bankCode: string; bankName: string; accountNumber: string; accountName: string; createdAt: string }
+/** POST /v1/bank-accounts → BankAccount (201): adds one without sending money, once the bank confirms the name. PIN. */
+export interface AddBankAccountBody { bankCode: string; accountNumber: string; pin: string }
 
 export type BankTransferStatus = 'submitted' | 'completed' | 'failed'
 export interface BankTransfer {
@@ -2357,7 +2526,7 @@ export const SCORE_FEATURE_INFO: Record<ScoreFeature, { title: string; max: numb
   unusual_context: { title: 'Phone or place unlike the bound phone’s usual', max: 40 },
 }
 /** A reason behind a decision: a score feature (with its points) or a surveillance scenario (0 points). */
-export interface ScoreReason { feature: ScoreFeature | SurveillanceKey; points: number; detail: string }
+export interface ScoreReason { feature: ScoreFeature | SurveillanceKey | FloatReasonKey; points: number; detail: string }
 
 // ---------- AI governance and model risk management (portal: AI governance) ----------
 //
@@ -2366,7 +2535,7 @@ export interface ScoreReason { feature: ScoreFeature | SurveillanceKey; points: 
 // safely; "active" acts. Every decision is logged with its reasons and joined to the human review outcome, which
 // measures how often each model is right.
 
-export type AiModelKey = 'fraud_score' | 'aml_surveillance' | 'case_summary' | 'claim_check' | 'lapse_prevention' | 'loan_score' | 'assistant'
+export type AiModelKey = 'fraud_score' | 'aml_surveillance' | 'case_summary' | 'claim_check' | 'lapse_prevention' | 'loan_score' | 'float_optimizer' | 'assistant'
 export type AiModelMode = 'off' | 'shadow' | 'active'
 export type AiOutcome = 'allow' | 'flag' | 'block' | 'info'
 export interface AiParamInfo { label: string; hint?: string; min: number; max: number; step?: number }
@@ -2468,6 +2637,30 @@ export const AI_MODEL_INFO: Record<AiModelKey, AiModelInfo> = {
     params: {
       maxLimit: { label: 'Largest limit (M)', hint: 'No offer goes above this.', min: 50, max: 50000 },
       minScore: { label: 'Lowest score to get an offer', min: 0, max: 100 },
+    },
+  },
+  float_optimizer: {
+    title: 'Float Optimizer (agents)',
+    kind: 'rules',
+    purpose: 'Forecasts each agent\'s e-float for the next hours from their own cash-in and cash-out history (hour of day, day of week, paydays, public holidays), warns before it runs out or sits idle, sets a daily target and suggests moving float between an owner\'s agents.',
+    decides: 'Nothing about money: it only sends alerts and suggestions. Agents and owners decide whether to top up or move float.',
+    humanOversight: 'Every alert is in the decision log with the factors behind it; staff see every agent\'s forecast in Float Optimizer, can set a minimum float per agent or switch an agent\'s alerts off, and can run it in shadow first.',
+    dataUsed: 'The agent\'s own wallet balance and payments of the last weeks (amounts and times only), and the agents linked to the same owner.',
+    limitations: 'A smoothed average of past weeks: it can\'t foresee one-off events, and agents with little history get weak forecasts. Multipliers and thresholds are placeholders until ETL sets them.',
+    modes: ['off', 'shadow', 'active'],
+    params: {
+      historyWeeks: { label: 'Weeks of history', hint: 'How far back the hourly pattern looks.', min: 2, max: 26 },
+      smoothingPct: { label: 'Weight of the latest week (%)', hint: 'Exponential smoothing: higher follows recent weeks more closely.', min: 5, max: 95 },
+      horizonHours: { label: 'Forecast hours', min: 6, max: 72 },
+      minFloat: { label: 'Minimum float (M)', hint: 'Below this an agent can\'t serve cash-ins. Per-agent overrides in Float Optimizer.', min: 0, max: 100000 },
+      safetyBufferPct: { label: 'Safety buffer (%)', hint: 'Daily target = minimum + the forecast\'s largest drop × this.', min: 100, max: 300 },
+      idleFactorPct: { label: 'Idle above target (%)', hint: 'Float above target × this is idle capital.', min: 110, max: 1000 },
+      idleMinAmount: { label: 'Smallest idle amount to mention (M)', min: 0, max: 1000000 },
+      shortfallHours: { label: 'Warn this many hours before', hint: 'A shortfall alert when the minimum is reached within this many hours.', min: 1, max: 48 },
+      paydayUpliftPct: { label: 'Payday multiplier (%)', hint: 'From the 25th to the 1st (month-end salaries). 100 = no change.', min: 50, max: 300 },
+      holidayUpliftPct: { label: 'Public holiday multiplier (%)', hint: 'Lesotho public holidays. 100 = no change.', min: 20, max: 300 },
+      targetHour: { label: 'Morning target at (hour)', hint: 'Lesotho time.', min: 0, max: 23 },
+      sweepMinutes: { label: 'Check every (minutes)', min: 5, max: 1440 },
     },
   },
   assistant: {
@@ -2633,7 +2826,213 @@ export interface Asset { id: string; kind: AssetKind; path: string; width: numbe
  * (`npm run fetch-branding` before building), since phones only change an app's icon with an update.
  */
 export interface Branding { logo: Asset | null; appIcon: Asset | null; miniAppIcons: Partial<Record<MiniAppIconId, Asset>> }
+// ---------- Travel eSIM ----------
+// Prepaid data eSIMs for travel (travel.etl.co.ls): pick a destination, a plan, pay from the wallet, install the eSIM
+// from its QR code. Plans come from an eSIM supplier through an adapter (mock until the supplier and its API are confirmed).
+
+export type EsimDestinationType = 'local' | 'regional' | 'global'
+export const ESIM_DESTINATION_TYPES: EsimDestinationType[] = ['local', 'regional', 'global']
+
+/** A plan's data: megabytes, or null = unlimited. */
+export interface EsimPlan {
+  id: string
+  destinationId: string
+  name: string
+  dataMb: number | null
+  validityDays: number
+  /** What the customer pays (supplier price plus the portal's markup). */
+  price: number
+}
+
+export interface EsimDestination {
+  id: string
+  name: string
+  /** ISO 3166 alpha-2 for local destinations (flag); null for regional and global. */
+  countryCode: string | null
+  type: EsimDestinationType
+  region?: string
+  image?: string
+  popular: boolean
+  /** The cheapest enabled plan. */
+  fromPrice: number
+  planCount: number
+}
+
+/** GET /v1/esim → EsimCatalogue (enabled destinations that have enabled plans) */
+export interface EsimCatalogue {
+  destinations: EsimDestination[]
+  support: EsimSupport
+  /** Paying with airtime: not available yet (no airtime-debit API). */
+  airtime: boolean
+}
+export interface EsimSupport { whatsapp: string; phone: string; email: string }
+
+/** GET /v1/esim/destinations/:id → EsimDestinationDetail */
+export interface EsimDestinationDetail extends EsimDestination { plans: EsimPlan[] }
+
+/** POST /v1/esim/orders → EsimOrder (201). `topUpOf`: add the plan to an eSIM bought earlier (same destination). */
+export interface EsimBuyBody { planId: string; pin: string; clientId: string; topUpOf?: string }
+
+/** ready: bought, not installed yet. active: installed and has data. used_up / expired. refunded: money back. */
+export type EsimStatus = 'ready' | 'active' | 'used_up' | 'expired' | 'refunded'
+
+export interface EsimUsage { installed: boolean; usedMb: number; remainingMb: number | null; expiresAt?: string }
+
+export interface EsimOrder {
+  id: string
+  reference: string
+  destinationId: string
+  destinationName: string
+  countryCode: string | null
+  planName: string
+  dataMb: number | null
+  validityDays: number
+  amount: number
+  status: EsimStatus
+  iccid: string
+  /** The QR code's contents: LPA:1$<SM-DP+ address>$<activation code>. */
+  lpa: string
+  smdpAddress: string
+  activationCode: string
+  usage?: EsimUsage
+  /** The eSIM this order added data to (a top-up). */
+  topUpOf?: string
+  createdAt: string
+  /** After a purchase: the new balance and whether the details were also emailed. */
+  balance?: number
+  emailed?: boolean
+}
+
+// Portal
+export interface EsimSettings {
+  enabled: boolean
+  /** mock: the built-in supplier stand-in. live: the real supplier (not connected yet; orders are refused). */
+  supplierMode: 'mock' | 'live'
+  /** Added to every plan's supplier price, in percent. */
+  markupPercent: number
+  support: EsimSupport
+}
+export interface AdminEsimPlan extends Omit<EsimPlan, 'price'> {
+  /** Supplier price (before markup). */
+  cost: number
+  price: number
+  supplierCode: string
+  enabled: boolean
+  sort: number
+  orders: number
+}
+export interface AdminEsimDestination extends Omit<EsimDestination, 'fromPrice' | 'planCount'> {
+  enabled: boolean
+  sort: number
+  plans: AdminEsimPlan[]
+}
+export interface EsimDestinationBody {
+  name: string; countryCode?: string | null; type: EsimDestinationType; region?: string | null; image?: string | null; popular?: boolean; enabled: boolean; sort?: number
+}
+export interface EsimPlanBody { name: string; dataMb: number | null; validityDays: number; cost: number; supplierCode: string; enabled: boolean; sort?: number }
+export interface AdminEsimOrder extends EsimOrder { user: PublicUser; refundedBy?: string; refundReason?: string }
+/** GET /admin/v1/esim → AdminEsimOverview */
+export interface AdminEsimOverview {
+  settings: EsimSettings
+  destinations: AdminEsimDestination[]
+  orders: AdminEsimOrder[]
+  kpis: { orders: number; revenue: number; refunds: number; buyers: number; topDestinations: { name: string; orders: number; revenue: number }[] }
+}
+
 export interface BrandingBody { logoId: string | null; appIconId: string | null }
+
+// ---------- Events & tickets ----------
+// Event tickets (mini app, modelled on ecoticket.co.ls). Events and tiers are managed in the portal; buyers pay from
+// the wallet with the PIN; each seat is a ticket with its own code and QR; gate staff scan them at the door.
+
+export interface TicketCategory { id: string; name: LocalizedText; icon: string }
+export type TicketEventMode = 'venue' | 'online'
+/** A tier's sale state right now. */
+export type TicketTierState = 'on_sale' | 'not_yet' | 'ended' | 'sold_out'
+export interface TicketTier {
+  id: string; name: string; price: number; quantity: number; sold: number; left: number
+  saleStarts: string; saleEnds: string; state: TicketTierState
+}
+export interface TicketEventSummary {
+  id: string; title: string; categoryId: string; mode: TicketEventMode; venue?: string
+  startsAt: string; endsAt: string; image?: string; organiser: string
+  /** Cheapest tier on sale (or the cheapest when none is on sale). */
+  fromPrice: number | null
+  /** No seats left in any tier. */
+  soldOut: boolean
+  /** Fewer than 50 seats left over all tiers. */
+  limited: boolean
+  status: 'active' | 'cancelled'
+}
+export interface TicketEvent extends TicketEventSummary {
+  description: string; tiers: TicketTier[]
+  rating: { average: number; count: number } | null
+  /** Has a ticket to this event and can rate it (after it started). */
+  canRate: boolean
+  myRating?: number
+  /** The viewer may scan tickets at this event's gate. */
+  gateStaff: boolean
+  maxPerOrder: number; feePerOrder: number
+}
+/** GET /v1/tickets/events?category=&mode=&when=today|tomorrow|week&q= */
+export interface TicketHome {
+  enabled: boolean; categories: TicketCategory[]; events: TicketEventSummary[]
+  maxPerOrder: number; feePerOrder: number
+  /** Events the viewer scans tickets for (gate staff). */
+  gateEvents: { id: string; title: string; startsAt: string }[]
+}
+/** POST /v1/tickets/orders → TicketOrder */
+export interface TicketOrderBody { eventId: string; items: { tierId: string; quantity: number }[]; pin: string; clientId: string }
+export type EventTicketStatus = 'valid' | 'used' | 'refunded'
+export interface EventTicket {
+  id: string; code: string
+  /** What the QR code holds: moqoqo://ticket/<code> */
+  qr: string
+  event: { id: string; title: string; startsAt: string; endsAt: string; venue?: string; mode: TicketEventMode; image?: string; status: 'active' | 'cancelled' }
+  tier: string; price: number; holder: string; status: EventTicketStatus; usedAt?: string; orderReference: string; boughtAt: string
+}
+export interface TicketOrder { id: string; reference: string; total: number; fee: number; tickets: EventTicket[] }
+/** GET /v1/tickets/mine */
+export interface MyTickets { upcoming: EventTicket[]; past: EventTicket[] }
+/** POST /v1/tickets/check { eventId, code } (gate staff) and POST /admin/v1/tickets/check { code, eventId? } */
+export type TicketCheckResult =
+  | { result: 'valid'; ticket: EventTicket }
+  | { result: 'used'; ticket: EventTicket; usedAt: string }
+  | { result: 'refunded'; ticket: EventTicket }
+  | { result: 'wrong_event'; ticket: EventTicket }
+  | { result: 'not_found' }
+export type TicketReportReason = 'cancelled' | 'fraudulent' | 'spam' | 'other'
+export interface TicketReportBody { reason: TicketReportReason; note?: string }
+export interface TicketSettings {
+  enabled: boolean
+  /** ETL's share of ticket sales (placeholder until ETL confirms). */
+  commissionPercent: number
+  /** Added to each order, kept by ETL. */
+  feePerOrder: number
+  maxPerOrder: number
+  categories: TicketCategory[]
+}
+// Portal
+export interface TicketTierBody { name: string; price: number; quantity: number; saleStarts: string; saleEnds: string }
+export interface TicketEventBody {
+  title: string; categoryId: string; mode: TicketEventMode; venue?: string; startsAt: string; endsAt: string
+  description: string; imageUrl?: string
+  /** The organiser's merchant code or phone number; proceeds go to that wallet. */
+  organiser: string
+  published: boolean
+}
+export interface AdminTicketEvent extends TicketEventSummary {
+  description: string; imageUrl?: string; published: boolean
+  organiserUser: PublicUser
+  /** The organiser's merchant code (what the portal form takes). */
+  organiserCode?: string
+  tiers: TicketTier[]
+  sales: { sold: number; revenue: number; commission: number; checkedIn: number; refunded: number }
+  gateStaff: PublicUser[]
+  reports: number
+}
+export interface TicketReport { id: string; event: { id: string; title: string }; by: PublicUser; reason: TicketReportReason; note?: string; resolved: boolean; createdAt: string }
+export interface TicketsSummary { ticketsSold30d: number; revenue30d: number; commission30d: number; upcomingEvents: number; openReports: number }
 
 /**
  * Mini apps whose icon can be uploaded in the portal (Branding › Mini app icons), with their English names.
@@ -2672,6 +3071,11 @@ export const MINI_APP_ICONS = [
   { id: 'refer', name: 'Share & earn' },
   { id: 'stopOrders', name: 'Stop orders' },
   { id: 'market', name: 'Marketplace' },
+  { id: 'rides', name: 'Rides' },
+  { id: 'tickets', name: 'Events & tickets' },
+  { id: 'esim', name: 'Travel eSIM' },
+  { id: 'stays', name: 'Hotels & stays' },
+  { id: 'food', name: 'Food delivery' },
 ] as const satisfies readonly { id: string; name: string; standalone?: boolean }[]
 export type MiniAppIconId = (typeof MINI_APP_ICONS)[number]['id']
 export const MINI_APP_ICON_IDS = MINI_APP_ICONS.map((a) => a.id) as MiniAppIconId[]
@@ -3598,3 +4002,516 @@ export interface BundleNodeBody {
   pricePlanCode?: string
   price?: number
 }
+
+// ---------- Rides ----------
+// Ride hailing (ETL BRS v1.1). The passenger offers a fare; nearby approved drivers accept or decline. EcoCash only:
+// the fare is held when the ride is requested and released to the driver (less ETL's commission) when it's complete.
+
+export type RideStatus = 'requested' | 'accepted' | 'arrived' | 'in_trip' | 'completed' | 'cancelled' | 'expired'
+export type RideDriverStatus = 'pending' | 'approved' | 'rejected' | 'suspended'
+export interface RidePoint { lat: number; lng: number }
+export interface RidePlace extends RidePoint { name: string }
+/** A popular place passengers can pick (portal-managed). */
+export interface RidePopularPlace extends RidePlace { id: string }
+
+/** Portal › Rides › Settings. Placeholders until ETL confirms. */
+export interface RideSettings {
+  enabled: boolean
+  /** Minimum fare by day (06:00–20:59) and by night (21:00–05:59), Lesotho time. */
+  dayMinFare: number
+  nightMinFare: number
+  /** Night runs from nightStartHour (21) to nightEndHour (6), Lesotho time. */
+  nightStartHour: number
+  nightEndHour: number
+  /** ETL's commission on each completed trip. The BRS says 15% in §4 and 5% in §5–7: 5% until ETL confirms. */
+  commissionPercent: number
+  /** Requests go to online drivers within this distance of the pickup. */
+  radiusKm: number
+  /** A request no driver accepts within this many minutes expires; the fare goes back. */
+  offerMinutes: number
+  /** The suggested fare shown to passengers: base + per km (they can offer more or less, down to the minimum). */
+  suggestedBase: number
+  suggestedPerKm: number
+  places: RidePopularPlace[]
+}
+
+export interface RideVehicle { make: string; model: string; colour: string; plate: string; year: number }
+
+/** What the passenger sees about their driver (after a driver accepts). */
+export interface RideDriverCard {
+  name: string
+  photo?: string
+  rating: number | null
+  trips: number
+  vehicle: RideVehicle
+  position?: RidePoint
+  /** Minutes until the driver reaches the pickup (estimate). */
+  etaMinutes?: number
+}
+/** What the driver sees about the passenger: first name and rating, never the phone number (BRS T&C 7i). */
+export interface RidePassengerCard { name: string; rating: number | null }
+
+export interface Ride {
+  id: string
+  reference: string
+  /** Who is looking: the passenger or the driver of this ride. */
+  as: 'passenger' | 'driver'
+  status: RideStatus
+  pickup: RidePlace
+  drop: RidePlace
+  distanceKm: number
+  fare: number
+  night: boolean
+  /** Driver's share once complete (fare − ETL's commission). Driver view only. */
+  payout?: number
+  /** The passenger's 4-digit ride code (passenger view only, until the trip starts). */
+  code?: string
+  expiresAt: string
+  createdAt: string
+  completedAt?: string
+  driver?: RideDriverCard
+  passenger?: RidePassengerCard
+  cancelledBy?: 'passenger' | 'driver' | 'admin'
+  cancelReason?: string
+  /** Stars this viewer gave (after the trip). */
+  myStars?: number
+  canRate: boolean
+}
+
+export interface RideHome {
+  enabled: boolean
+  /** The minimum fare right now, and whether night rates apply. */
+  minFare: number
+  night: boolean
+  dayMinFare: number
+  nightMinFare: number
+  nightStartHour: number
+  nightEndHour: number
+  places: RidePopularPlace[]
+  current: Ride | null
+  recent: Ride[]
+  /** The viewer's driver application, if any. */
+  driverStatus: RideDriverStatus | null
+}
+
+/** POST /v1/rides/quote { pickup, drop } → RideQuote */
+export interface RideQuote {
+  distanceKm: number
+  suggestedFare: number
+  minFare: number
+  night: boolean
+  /** Online drivers near the pickup (positions rounded for privacy): the live availability map. */
+  drivers: RidePoint[]
+}
+
+/** POST /v1/rides → Ride (201). The fare is held from the wallet (PIN). */
+export interface RideRequestBody { pickup: RidePlace; drop: RidePlace; fare: number; pin: string; clientId: string }
+export const RIDE_REPORT_REASONS = ['unsafe_driving', 'harassment', 'asked_for_cash', 'overcharging', 'no_show', 'lost_item', 'other'] as const
+export type RideReportReason = (typeof RIDE_REPORT_REASONS)[number]
+
+export interface RideDriver {
+  status: RideDriverStatus
+  online: boolean
+  licenceNumber: string
+  vehicle: RideVehicle
+  rating: number | null
+  trips: number
+  /** Why ETL rejected or suspended the application. */
+  note?: string
+  createdAt: string
+}
+/** POST /v1/rides/driver/register */
+export interface RideDriverBody {
+  dateOfBirth: string // YYYY-MM-DD; drivers must be 21+
+  licenceNumber: string
+  vehicle: RideVehicle
+  /** Upload ids from POST /v1/ecosure/uploads (the shared document upload). */
+  licenceUploadId: string
+  discUploadId: string
+}
+/** A request an online driver can accept. */
+export interface RideOffer {
+  id: string
+  reference: string
+  pickup: RidePlace
+  drop: RidePlace
+  distanceKm: number
+  /** How far the driver is from the pickup. */
+  toPickupKm: number
+  fare: number
+  payout: number
+  passenger: RidePassengerCard
+  expiresAt: string
+}
+export interface RideEarnings { today: number; week: number; month: number; tripsToday: number; tripsWeek: number; tripsMonth: number }
+/** GET /v1/rides/driver */
+export interface RideDriverHome {
+  driver: RideDriver | null
+  earnings: RideEarnings
+  current: Ride | null
+  recent: Ride[]
+  commissionPercent: number
+}
+
+// Portal
+export interface AdminRideDriver extends RideDriver {
+  userId: string
+  name: string
+  msisdn: string
+  dateOfBirth: string
+  age: number
+  hasLicencePhoto: boolean
+  hasDiscPhoto: boolean
+  located?: RidePoint & { at: string }
+}
+export interface AdminRide {
+  id: string
+  reference: string
+  status: RideStatus
+  passengerName: string
+  driverName?: string
+  pickup: RidePlace
+  drop: RidePlace
+  distanceKm: number
+  fare: number
+  commission: number
+  night: boolean
+  createdAt: string
+  completedAt?: string
+  cancelledBy?: string
+  cancelReason?: string
+  driverStars?: number
+  passengerStars?: number
+}
+export interface AdminRideReport {
+  id: string
+  rideId: string
+  rideReference: string
+  reporterName: string
+  reporterRole: 'passenger' | 'driver'
+  reason: RideReportReason
+  detail?: string
+  status: 'open' | 'closed'
+  resolution?: string
+  createdAt: string
+}
+export interface RideSummary {
+  tripsToday: number
+  tripsWeek: number
+  tripsMonth: number
+  /** Fares of completed trips this month, and ETL's commission on them. */
+  fareMonth: number
+  commissionMonth: number
+  onlineDrivers: number
+  approvedDrivers: number
+  pendingDrivers: number
+  openRequests: number
+  activeTrips: number
+  openReports: number
+  topRoutes: { from: string; to: string; trips: number; fares: number }[]
+}
+
+// ---------- Food delivery ----------
+// Restaurants (Meituan-style). The customer orders and pays with the PIN; the total is held. The restaurant accepts
+// and cooks; a Rides driver who takes deliveries brings it and finishes with the customer's 4-digit code. Then the
+// restaurant gets the subtotal less ETL's commission and the courier gets the delivery fee. Rejected, not accepted in
+// time or cancelled before pickup: everything goes back.
+
+export type FoodOrderStatus = 'placed' | 'accepted' | 'preparing' | 'ready' | 'picked_up' | 'delivered' | 'rejected' | 'cancelled' | 'expired'
+export type FoodRestaurantStatus = 'pending' | 'approved' | 'rejected' | 'suspended'
+export const FOOD_ACTIVE: FoodOrderStatus[] = ['placed', 'accepted', 'preparing', 'ready', 'picked_up']
+
+/** Portal › Food › Settings. PLACEHOLDERS until ETL confirms. */
+export interface FoodSettings {
+  enabled: boolean
+  /** ETL's commission on the food (subtotal), paid by the restaurant. */
+  commissionPercent: number
+  /** Delivery fee: base + per km (restaurant → customer, road estimate), paid by the customer, all to the courier. */
+  deliveryBase: number
+  deliveryPerKm: number
+  /** A flat service fee per order, paid by the customer, kept by EcoCash. */
+  serviceFee: number
+  /** The restaurant must accept within this many minutes or the order expires (money back). */
+  acceptMinutes: number
+  /** When couriers are asked: as soon as the restaurant accepts (they arrive as it's ready) or when it's ready. */
+  dispatchAt: 'accepted' | 'ready'
+  /** Couriers within this distance of the restaurant are asked; it widens each time nobody takes it. */
+  courierRadiusKm: number
+  /** Ask again (wider) when no courier took it after this many minutes. */
+  offerMinutes: number
+  cuisines: { id: string; name: string }[]
+}
+
+export interface FoodExtra { id: string; name: string; price: number }
+export interface FoodItem {
+  id: string
+  categoryId: string | null
+  name: string
+  description: string
+  price: number
+  photo?: string
+  available: boolean
+  extras: FoodExtra[]
+}
+export interface FoodCategory { id: string; name: string; items: FoodItem[] }
+
+/** A restaurant in the list (customer view). */
+export interface FoodRestaurantCard {
+  id: string
+  name: string
+  cuisine: string
+  description: string
+  photo?: string
+  address: string
+  lat: number
+  lng: number
+  openTime: string
+  closeTime: string
+  /** Approved, switched on and within its hours. */
+  openNow: boolean
+  prepMinutes: number
+  minOrder: number
+  radiusKm: number
+  /** From the customer's position, when it was given. */
+  distanceKm?: number
+  /** Delivery fee and minutes to the customer's position (estimates). */
+  deliveryFee?: number
+  etaMinutes?: number
+  /** False when the customer is outside the delivery radius. */
+  delivers?: boolean
+}
+export interface FoodRestaurant extends FoodRestaurantCard {
+  menu: FoodCategory[]
+  /** Items not in a category. */
+  other: FoodItem[]
+}
+/** The owner's view: with status and ETL's note. */
+export interface FoodKitchenRestaurant extends FoodRestaurant {
+  status: FoodRestaurantStatus
+  isOpen: boolean
+  note?: string
+}
+
+export interface FoodHome {
+  enabled: boolean
+  cuisines: { id: string; name: string }[]
+  restaurants: FoodRestaurantCard[]
+  /** The customer's orders still on the way. */
+  current: FoodOrder[]
+  serviceFee: number
+}
+
+export interface FoodCartLine { itemId: string; qty: number; extras?: string[] }
+export interface FoodOrderLine { itemId: string; name: string; qty: number; unitPrice: number; extras: { name: string; price: number }[]; lineTotal: number }
+
+/** POST /v1/food/quote { restaurantId, items, drop } → FoodQuote */
+export interface FoodQuote {
+  lines: FoodOrderLine[]
+  subtotal: number
+  deliveryFee: number
+  serviceFee: number
+  total: number
+  distanceKm: number
+  etaMinutes: number
+  /** Why it can't be ordered right now (closed, too far, below the minimum…), if so. */
+  problem?: string
+}
+export interface FoodOrderBody { restaurantId: string; items: FoodCartLine[]; drop: RidePlace; note?: string; pin: string; clientId: string }
+
+export interface FoodCourierCard { name: string; vehicle: string; plate: string; position?: RidePoint }
+
+export interface FoodOrder {
+  id: string
+  reference: string
+  /** Who is looking. */
+  as: 'customer' | 'restaurant' | 'courier'
+  status: FoodOrderStatus
+  restaurant: { id: string; name: string; address: string; lat: number; lng: number; photo?: string }
+  lines: FoodOrderLine[]
+  subtotal: number
+  deliveryFee: number
+  serviceFee: number
+  total: number
+  distanceKm: number
+  drop: RidePlace
+  note?: string
+  /** Customer view only, until delivered: give it to the courier. */
+  code?: string
+  /** First name only: never the phone number (restaurant and courier views). */
+  customerName?: string
+  courier?: FoodCourierCard
+  /** Restaurant view: what it gets (subtotal − commission). Courier view: the delivery fee. */
+  payout?: number
+  acceptBy: string
+  etaMinutes?: number
+  createdAt: string
+  acceptedAt?: string
+  readyAt?: string
+  pickedUpAt?: string
+  deliveredAt?: string
+  cancelledBy?: 'customer' | 'restaurant' | 'admin' | 'system'
+  cancelReason?: string
+}
+
+/** An order a courier can take. */
+export interface FoodOffer {
+  id: string
+  reference: string
+  restaurant: { name: string; address: string; lat: number; lng: number }
+  drop: RidePlace
+  /** Courier → restaurant, and restaurant → customer (road estimates). */
+  toRestaurantKm: number
+  distanceKm: number
+  fee: number
+  status: FoodOrderStatus
+  items: number
+}
+export interface FoodCourierHome { approved: boolean; delivers: boolean; online: boolean; current: FoodOrder | null; recent: FoodOrder[]; earnedToday: number }
+
+export interface FoodKitchen { restaurants: FoodKitchenRestaurant[]; active: FoodOrder[]; recent: FoodOrder[]; cuisines: { id: string; name: string }[] }
+export interface FoodRestaurantBody {
+  name: string
+  cuisine: string
+  description: string
+  photo?: string | null
+  address: string
+  lat: number
+  lng: number
+  openTime: string
+  closeTime: string
+  prepMinutes: number
+  radiusKm: number
+  minOrder: number
+  isOpen: boolean
+}
+export interface FoodItemBody { categoryId: string | null; name: string; description: string; price: number; photo?: string | null; available: boolean; extras: { name: string; price: number }[] }
+
+export interface AdminFoodRestaurant extends FoodKitchenRestaurant { owner: { id: string; name: string; code?: string }; orders: number; createdAt: string }
+export interface AdminFoodOrder {
+  id: string
+  reference: string
+  status: FoodOrderStatus
+  restaurantName: string
+  customerName: string
+  courierName?: string
+  subtotal: number
+  deliveryFee: number
+  serviceFee: number
+  total: number
+  commission: number
+  createdAt: string
+  deliveredAt?: string
+  cancelledBy?: string
+  cancelReason?: string
+}
+export interface FoodSummary {
+  ordersToday: number
+  ordersMonth: number
+  salesMonth: number
+  /** Commission + service fees on delivered orders this month. */
+  earnedMonth: number
+  active: number
+  waitingCourier: number
+  restaurants: number
+  pendingRestaurants: number
+  couriersOnline: number
+}
+
+// ---------- Float Optimizer (agents' e-float) ----------
+//
+// Forecasts each agent's float from their own history (smoothed hour-of-week pattern × payday / holiday
+// multipliers), warns before it runs out or sits idle, sets a morning target and suggests moving float between an
+// owner's linked agents. Suggestions only: nothing moves money. Thresholds live in AI governance ("float_optimizer").
+
+export type FloatRisk = 'critical' | 'at_risk' | 'idle' | 'healthy' | 'no_history'
+export type FloatAlertKind = 'shortfall' | 'idle' | 'target'
+/** Decision-log reasons of the Float Optimizer. */
+export type FloatReasonKey = 'float_shortfall' | 'float_idle' | 'float_target'
+/** One forecast hour (Lesotho time): expected net flow (+ money in, − money out) and the balance after it. */
+export interface FloatHour { at: string; hour: number; net: number; balance: number }
+/** Why the forecast says what it does, in plain words. */
+export interface FloatFactor { label: string; detail: string }
+export interface FloatForecast {
+  computedAt: string
+  balance: number
+  minFloat: number
+  /** Recommended opening float for today. */
+  target: number
+  /** To reach the target now (0 when there's enough). */
+  topUp: number
+  /** Float above target × idle factor. */
+  idle: number
+  hoursToMin: number | null
+  hoursToEmpty: number | null
+  risk: FloatRisk
+  hours: FloatHour[]
+  factors: FloatFactor[]
+  weeksOfHistory: number
+}
+export interface FloatAlert {
+  id: string
+  kind: FloatAlertKind
+  severity: 'high' | 'medium' | 'low' | 'info'
+  title: string
+  body: string
+  amount: number
+  shadow: boolean
+  /** Channels it went out on (push, sms, email); empty in shadow or when the agent's alerts are off. */
+  channels: string[]
+  createdAt: string
+  acknowledgedAt: string | null
+}
+export interface FloatRecommendation {
+  kind: 'move_in' | 'move_out' | 'top_up_wallet' | 'top_up'
+  title: string
+  detail: string
+  amount: number
+  fromCode?: string | null
+  toCode?: string | null
+}
+/** GET /v1/agent/float → AgentFloat. POST /v1/agent/float/alerts/:id/ack → FloatAlert. */
+export interface AgentFloat {
+  /** False when the Float Optimizer is switched off in AI governance. */
+  enabled: boolean
+  forecast: FloatForecast
+  alerts: FloatAlert[]
+  recommendations: FloatRecommendation[]
+}
+export interface FloatAgentRow {
+  userId: string
+  name: string
+  businessName: string | null
+  code: string | null
+  msisdn: string | null
+  area: string | null
+  balance: number
+  target: number
+  idle: number
+  topUp: number
+  hoursToMin: number | null
+  hoursToEmpty: number | null
+  risk: FloatRisk
+  computedAt: string | null
+}
+/** GET /admin/v1/float/summary → FloatSummary */
+export interface FloatSummary {
+  mode: AiModelMode
+  agents: number
+  totalFloat: number
+  byRisk: Record<FloatRisk, number>
+  idleCapital: number
+  /** Top-ups needed to bring every agent to target. */
+  shortfallNeeded: number
+  alertsToday: Record<FloatAlertKind, number>
+  byArea: { area: string; agents: number; float: number; atRisk: number; idle: number }[]
+  computedAt: string | null
+}
+/** GET /admin/v1/float/agents?risk=&query=&page= → Page<FloatAgentRow> with counts risk:*. GET /admin/v1/float/agents/:id → FloatAgentDetail. PUT /admin/v1/float/agents/:id FloatAgentSettingsBody → FloatAgentDetail. */
+export interface FloatAgentDetail extends AgentFloat {
+  agent: FloatAgentRow
+  settings: { minFloat: number | null; alertsEnabled: boolean }
+}
+export interface FloatAgentSettingsBody { minFloat: number | null; alertsEnabled: boolean }
+/** GET /admin/v1/float/settings → FloatSettings. PUT FloatSettingsBody → FloatSettings (a new model version, audited). Labels: AI_MODEL_INFO.float_optimizer.params. */
+export interface FloatSettings { mode: AiModelMode; version: number; params: Record<string, number> }
+export interface FloatSettingsBody { mode: AiModelMode; params: Record<string, number>; note: string }

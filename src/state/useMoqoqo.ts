@@ -11,6 +11,7 @@ import { fmt, maskMsisdn, uid } from '../lib/format'
 import { enableNotifications } from '../lib/notifications'
 import { useAppState } from './AppState'
 import { useDialogs, type Recipient } from './Dialogs'
+import { rememberPayee } from '../lib/recentPayees'
 
 export const TAXI_MERCHANT = '1042'
 export const TAXI_FARE = 12
@@ -158,6 +159,7 @@ export function useMoqoqo() {
     try {
       const res = await api<BillResult>('/v1/bills/pay', { body: { bill: 'lec', account: meter, amount, pin } })
       settled(res)
+      rememberPayee('lec', { key: meter, title: meter, amount })
       // The token arrives in the LEC chat; that chat may be new, so refresh the list before opening it.
       const chats = await api<ChatSummary[]>('/v1/chats')
       dispatch({ type: 'chats', chats })

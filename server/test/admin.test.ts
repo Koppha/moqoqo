@@ -38,15 +38,15 @@ describe('admin auth', () => {
 describe('admin users', () => {
   it('lists users with query, role and status filters and pagination', async () => {
     const all = await t.call('GET', '/admin/v1/users', undefined, admin)
-    expect(all.body).toMatchObject({ total: 8, page: 1, pageSize: 25 })
+    expect(all.body).toMatchObject({ total: 11, page: 1, pageSize: 25 })
     expect(all.body.items.every((u: any) => u.status === 'active' && 'lastSeenAt' in u)).toBe(true)
-    expect((await t.call('GET', '/admin/v1/users?role=merchant', undefined, admin)).body.total).toBe(3)
+    expect((await t.call('GET', '/admin/v1/users?role=merchant', undefined, admin)).body.total).toBe(6)
     const q = await t.call('GET', '/admin/v1/users?query=lerato', undefined, admin)
     // Lerato and her business (Lerato’s Salon, demo data).
     expect(q.body.items.map((u: any) => u.msisdn).sort()).toEqual([N.lerato, '+26662888021'])
     expect((await t.call('GET', `/admin/v1/users?query=${encodeURIComponent('62555')}`, undefined, admin)).body.items[0].name).toBe('Thabo')
     const p2 = await t.call('GET', '/admin/v1/users?pageSize=5&page=2', undefined, admin)
-    expect(p2.body.items).toHaveLength(3)
+    expect(p2.body.items).toHaveLength(5)
   })
 
   it('creates users with generated codes; they can log in', async () => {
@@ -54,7 +54,7 @@ describe('admin users', () => {
     expect(agent.status).toBe(201)
     expect(agent.body).toMatchObject({ msisdn: '+26662777002', role: 'agent', code: 'AGENT-0102', balance: 0, status: 'active' })
     const merchant = await t.call('POST', '/admin/v1/users', { msisdn: '+26662888002', name: 'Thato', role: 'merchant', pin: '5815', businessName: 'Roma Spaza' }, admin)
-    expect(merchant.body).toMatchObject({ code: '1043', businessName: 'Roma Spaza' })
+    expect(merchant.body).toMatchObject({ code: '3003', businessName: 'Roma Spaza' })
     expect((await t.call('POST', '/admin/v1/users', { msisdn: '+26662888002', name: 'Dup', role: 'customer', pin: '5815' }, admin)).body.error.code).toBe('CONFLICT')
     expect((await t.login('+26662777002', 'business', '5815')).user.code).toBe('AGENT-0102')
 
@@ -93,7 +93,7 @@ describe('admin users', () => {
 
   it('stats and transactions', async () => {
     const s = await t.call('GET', '/admin/v1/stats', undefined, admin)
-    expect(s.body.users).toEqual({ customer: 4, agent: 2, merchant: 4 })
+    expect(s.body.users).toEqual({ customer: 4, agent: 2, merchant: 7 })
     expect(s.body.suspended).toBe(0)
     expect(s.body.today.newUsers).toBe(2)
     const tx = await t.call('GET', `/admin/v1/transactions?query=${encodeURIComponent('Lerato')}`, undefined, admin)

@@ -38,6 +38,9 @@ const KIND_ICON: Record<Transaction['kind'], { icon: IconName; color: string }> 
   market_payout: { icon: 'grid', color: '#db2777' },
   market_refund: { icon: 'swap', color: '#64748b' },
   market_fee: { icon: 'coin', color: '#db2777' },
+  ride: { icon: 'mobile', color: '#111827' },
+  ride_payout: { icon: 'coin', color: '#111827' },
+  ride_refund: { icon: 'refund', color: '#64748b' },
 }
 
 function KindIcon({ kind }: { kind: Transaction['kind'] }) {

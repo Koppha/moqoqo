@@ -4,6 +4,10 @@
 //            CashInLookUp, BankToWallet, ChangePin, PinReset, CustomerLookUp, UserRegistration, QueryTransactionStatus
 //   services (ECOCASH_SERVICES_URL, Swagger http://10.1.11.53:8083/swagger/ui/index): Recharge, PurchaseBundle,
 //            QueryNumberStatus, PayMerchantConsent, AddSociety, DeductFee, …
+// Gateway layout (ECOCASH_GATEWAY_URL, Swagger http://10.1.10.6:8086/swagger/index.html, "ETL OpenApi API v1"): one
+// address for everything: POST {base}/openapi/<Op> for the wallet, {base}/pas/<Op> for Recharge, PurchaseBundle and
+// QueryNumberStatus, {base}/api/SchoolFee; a Bearer token from POST {base}/Token (form: grant_type, username,
+// password), kept until it expires and fetched again on a 401.
 // Every call sends an Authorization header and, in the body, vendor_code, api_key, a request id and a checksum.
 // Written from the Swagger definitions; NOT yet confirmed with ETL, so these are settings: the Authorization value,
 // the checksum formula, the status values that mean success or "still processing", and how merchants are paid.
@@ -16,8 +20,12 @@ export interface EcoCashOpenApiConfig {
   servicesUrl: string | null
   vendorCode: string
   apiKey: string
-  /** The whole Authorization header value, e.g. "Basic …" or "Bearer …". */
+  /** The whole Authorization header value, e.g. "Basic …" or "Bearer …" (unused when `token` is set). */
   authorization: string
+  /** split: wallet and services on their own addresses (8085/8083); gateway: one address with /openapi, /pas and /api. */
+  layout?: 'split' | 'gateway'
+  /** Sign in with POST {walletUrl}/Token for a Bearer token (gateway). */
+  token?: { username: string; password: string; grantType: string } | null
   /** How the checksum is made: none, or a hash of `checksumTemplate` with {field} placeholders and {secret}. */
   checksum: { algorithm: 'none' | 'md5' | 'sha1' | 'sha256' | 'hmac-sha256'; template: string; secret: string; uppercase: boolean }
   /** txnstatus (or status) values that mean the payment went through, and that it is still being processed. */
@@ -47,7 +55,11 @@ export class EcoCashApiError extends Error {
 }
 
 /** Fields never written to logs. */
-const SECRET_FIELDS = /^(pin|currentpin|newpin|confirmnewpin|password|cpassword|api_key|apikey|checksum|otp)$/i
+const SECRET_FIELDS = /^(pin|currentpin|newpin|confirmnewpin|password|cpassword|api_key|apikey|checksum|otp|access_token|token)$/i
+
+/** Gateway layout: where each operation lives, and its exact name there (from the 8086 Swagger). */
+const GATEWAY_PREFIX: Record<string, string> = { Recharge: 'pas', PurchaseBundle: 'pas', QueryNumberStatus: 'pas', SchoolFee: 'api' }
+const GATEWAY_NAME: Record<string, string> = { CashIn: 'Cashin', CashOut: 'Cashout', PayMerchant: 'Paymerchant' }
 
 export function redact(body: Record<string, unknown>): Record<string, unknown> {
   return Object.fromEntries(Object.entries(body).map(([k, v]) => [k, SECRET_FIELDS.test(k) ? '•••' : v]))
@@ -63,6 +75,7 @@ export interface EcoCashLogEntry { op: string; requestId: string; request: Recor
 
 export class EcoCashOpenApi {
   private seq = 0
+  private bearer: { value: string; until: number } | null = null
   constructor(
     private readonly cfg: EcoCashOpenApiConfig,
     private readonly fetchFn: typeof fetch = fetch,
@@ -93,20 +106,60 @@ export class EcoCashOpenApi {
     return 'failed'
   }
 
-  private async post(service: 'wallet' | 'services', op: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
-    const base = service === 'wallet' ? this.cfg.walletUrl : this.cfg.servicesUrl
+  /** The Authorization header: a Bearer token from /Token (kept until a minute before it expires), or the fixed value. */
+  private async authHeader(fresh = false): Promise<string> {
+    const tok = this.cfg.token
+    if (!tok) return this.cfg.authorization
+    if (!fresh && this.bearer && this.bearer.until > Date.now()) return this.bearer.value
+    const form = new FormData()
+    form.set('grant_type', tok.grantType)
+    form.set('username', tok.username)
+    form.set('password', tok.password)
+    const started = Date.now()
+    let httpStatus: number | null = null
+    let parsed: Record<string, unknown> = {}
+    try {
+      const res = await this.fetchFn(`${this.cfg.walletUrl.replace(/\/+$/, '')}/Token`, { method: 'POST', body: form, headers: { accept: 'application/json' }, signal: AbortSignal.timeout(this.cfg.timeoutMs) })
+      httpStatus = res.status
+      const text = await res.text()
+      try { parsed = text ? JSON.parse(text) : {} } catch { parsed = { message: text.slice(0, 300) } }
+      if (!res.ok) throw new EcoCashApiError(`EcoCash sign-in: HTTP ${res.status}`, res.status, text.slice(0, 300))
+      const value = String(parsed.access_token ?? parsed.token ?? parsed.accessToken ?? '')
+      if (!value) throw new EcoCashApiError('EcoCash sign-in gave no token', res.status, '')
+      const type = String(parsed.token_type ?? 'Bearer')
+      const seconds = Number(parsed.expires_in ?? parsed.expiresIn ?? 3600)
+      this.bearer = { value: `${type.toLowerCase() === 'bearer' ? 'Bearer' : type} ${value}`, until: Date.now() + Math.max(60, (Number.isFinite(seconds) ? seconds : 3600) - 60) * 1000 }
+      return this.bearer.value
+    } finally {
+      // The username is fine to keep; the password and the token never are.
+      this.onLog({ op: 'Token', requestId: '', request: { grant_type: tok.grantType, username: tok.username, password: '•••' }, httpStatus, response: redact(parsed), ms: Date.now() - started })
+    }
+  }
+
+  private url(service: 'wallet' | 'services', op: string): string {
+    const gateway = this.cfg.layout === 'gateway'
+    const base = gateway ? this.cfg.walletUrl : service === 'wallet' ? this.cfg.walletUrl : this.cfg.servicesUrl
     if (!base) throw new EcoCashApiError(`EcoCash ${service} API isn't configured`, 0, '')
+    const root = base.replace(/\/+$/, '')
+    return gateway ? `${root}/${GATEWAY_PREFIX[op] ?? 'openapi'}/${GATEWAY_NAME[op] ?? op}` : `${root}/openapi/${op}`
+  }
+
+  private async post(service: 'wallet' | 'services', op: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const url = this.url(service, op)
     const started = Date.now()
     const requestId = String(body.requestId ?? body.requestid ?? body.transactionId ?? body.transactionid ?? '')
     let httpStatus: number | null = null
     let parsed: unknown = null
     try {
-      const res = await this.fetchFn(`${base.replace(/\/+$/, '')}/openapi/${op}`, {
+      const send = async (fresh: boolean) => this.fetchFn(url, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json', Authorization: this.cfg.authorization },
+        headers: { 'content-type': 'application/json', accept: 'application/json', Authorization: await this.authHeader(fresh) },
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(this.cfg.timeoutMs),
       })
+      let res = await send(false)
+      // The token ran out early (or the gateway restarted): sign in again once.
+      if (res.status === 401 && this.cfg.token) res = await send(true)
       httpStatus = res.status
       const text = await res.text()
       try {
@@ -143,7 +196,7 @@ export class EcoCashOpenApi {
   /** Balance; needs the customer's PIN. A wrong PIN comes back as a failed result. */
   async balance(msisdn: string, pin: string): Promise<EcoCashResult & { balanceCents: number | null }> {
     const requestId = this.requestId()
-    const raw = await this.post('wallet', 'BalanceEnquiry', this.common(requestId, { Msisdn: ecocashMsisdn(msisdn), Pin: pin }))
+    const raw = await this.post('wallet', 'BalanceEnquiry', this.common(requestId, this.cfg.layout === 'gateway' ? { msisdn: ecocashMsisdn(msisdn), pin } : { Msisdn: ecocashMsisdn(msisdn), Pin: pin }))
     const r = this.result(raw, requestId)
     const bal = Number(String(raw.balance ?? '').replace(/,/g, ''))
     return { ...r, balanceCents: Number.isFinite(bal) && String(raw.balance ?? '') !== '' ? Math.round(bal * 100) : null }
@@ -165,7 +218,7 @@ export class EcoCashOpenApi {
   // ---------- money ----------
 
   async sendMoney(from: string, to: string, pin: string, amountCents: number, requestId = this.requestId()): Promise<EcoCashResult> {
-    const raw = await this.post('wallet', 'SendMoney', this.common(requestId, { msisdn: ecocashMsisdn(from), receiver_msisdn: ecocashMsisdn(to), Pin: pin, amount: (amountCents / 100).toFixed(2) }))
+    const raw = await this.post('wallet', 'SendMoney', this.common(requestId, { msisdn: ecocashMsisdn(from), receiver_msisdn: ecocashMsisdn(to), [this.cfg.layout === 'gateway' ? 'pin' : 'Pin']: pin, amount: (amountCents / 100).toFixed(2) }))
     return this.result(raw, requestId)
   }
 
@@ -187,6 +240,53 @@ export class EcoCashOpenApi {
   async cashIn(customer: string, agentNumber: string, agentPin: string, amountCents: number, requestId = this.requestId()): Promise<EcoCashResult> {
     const body: Record<string, unknown> = { targetMsisdn: ecocashMsisdn(customer), amount: (amountCents / 100).toFixed(2), agentNumber: ecocashMsisdn(agentNumber), pin: agentPin, requestid: requestId, vendor_code: this.cfg.vendorCode }
     return this.result(await this.post('wallet', 'CashIn', body), requestId)
+  }
+
+  /** A customer takes cash from an agent (the customer's PIN), by the agent's code. */
+  async cashOut(customer: string, agentCode: string, pin: string, amountCents: number, transactionId = this.requestId()): Promise<EcoCashResult> {
+    const body = { msisdn: ecocashMsisdn(customer), agentcode: agentCode, pin, amount: (amountCents / 100).toFixed(2), transactionid: transactionId }
+    return this.result(await this.post('wallet', 'CashOut', body), transactionId)
+  }
+
+  /** School fees to a school's merchant code, with the school's reference (and the bill/account number). */
+  async schoolFee(payer: string, pin: string, merchantCode: string, schoolRef: string, billNumber: string, amountCents: number, transactionId = this.requestId()): Promise<EcoCashResult> {
+    const body = { msisdn: ecocashMsisdn(payer), pin, mercode: merchantCode, schoolref: schoolRef, billano: billNumber, amount: (amountCents / 100).toFixed(2), transactionid: transactionId }
+    return this.result(await this.post('wallet', 'SchoolFee', body), transactionId)
+  }
+
+  /** Airtime bought from the EcoCash wallet (the payer's PIN) for any number. */
+  async airtimeFromWallet(payer: string, pin: string, beneficiary: string, amountCents: number, transactionId = this.requestId()): Promise<EcoCashResult> {
+    const body = { msisdn: ecocashMsisdn(payer), msisdn2: ecocashMsisdn(beneficiary), pin, amount: (amountCents / 100).toFixed(2), transactionid: transactionId }
+    return this.result(await this.post('wallet', 'AirtimePurchaseEcocash', body), transactionId)
+  }
+
+  /** Airtime top-up (PAS), once the money is taken: whole Maloti. */
+  async recharge(number: string, amountMaloti: number, transactionId = this.requestId()): Promise<EcoCashResult> {
+    const body: Record<string, unknown> = { number: Number(ecocashMsisdn(number)), amount: Math.round(amountMaloti), transactionId, apiKey: this.cfg.apiKey }
+    body.checkSum = this.checksum(body)
+    return this.result(await this.post('services', 'Recharge', body), transactionId)
+  }
+
+  /** A bundle (PAS) for a number: its type, period and cost as the bundle catalogue's price plan says. */
+  async purchaseBundle(payer: string, beneficiary: string, bundle: { type: string; period: string; costCents: number }, transactionId = this.requestId()): Promise<EcoCashResult> {
+    const body: Record<string, unknown> = {
+      number: Number(ecocashMsisdn(payer)), beneficiaryNumber: Number(ecocashMsisdn(beneficiary)), bundleType: bundle.type, bundlePeriod: bundle.period,
+      bundleCost: Math.round(bundle.costCents / 100), transactionId, vendor_code: this.cfg.vendorCode, api_key: this.cfg.apiKey,
+    }
+    body.checksum = this.checksum(body)
+    return this.result(await this.post('services', 'PurchaseBundle', body), transactionId)
+  }
+
+  /** Whether a number is active and can be recharged (PAS). */
+  async numberStatus(number: string, transactionId = this.requestId()): Promise<{ status: string; rechargeable: boolean; raw: Record<string, unknown> }> {
+    const raw = await this.post('services', 'QueryNumberStatus', { number: ecocashMsisdn(number), transactionId })
+    return { status: String(raw.status ?? ''), rechargeable: /^(true|yes|1)$/i.test(String(raw.isRechargeable ?? '')), raw }
+  }
+
+  /** Opens an EcoCash wallet (agent registration). */
+  async registerUser(u: { firstName: string; lastName: string; idNumber: string; msisdn: string }, requestId = this.requestId()): Promise<EcoCashResult> {
+    const raw = await this.post('wallet', 'UserRegistration', { requestId, firstName: u.firstName, lastName: u.lastName, idNumber: u.idNumber, msisdn: ecocashMsisdn(u.msisdn) })
+    return this.result(raw, requestId)
   }
 
   async payBill(payer: string, pin: string, biller: string, account: string, amountCents: number, extra: { customerName?: string; productType?: string } = {}, requestId = this.requestId()): Promise<EcoCashResult> {

@@ -4,12 +4,14 @@ import { router, useLocalSearchParams } from 'expo-router'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native'
 import type { MoneyResult, Payee, PaymentIntent, PublicUser } from '../../shared/api'
+import { RecentPayees } from '../components/RecentPayees'
 import { Avatar, Button, Card, Header, Icon, Screen } from '../components/ui'
 import { UssdFallback } from '../components/UssdFallback'
 import { useT } from '../i18n'
 import { api, ApiFailure } from '../lib/api'
 import { fmt, uid } from '../lib/format'
 import { readQrFromImage } from '../lib/qrImage'
+import { rememberPayee } from '../lib/recentPayees'
 import { FORM_MAX } from '../lib/layout'
 import { useDialogs } from '../state/Dialogs'
 import { useMoqoqo } from '../state/useMoqoqo'
@@ -89,6 +91,8 @@ export default function Pay() {
   const find = useCallback(async (q: Query & { code?: string }): Promise<{ target?: Target; error?: string }> => {
     try {
       if (q.u) return { target: { kind: 'person', payee: await api<Payee>(`/v1/payees/${encodeURIComponent(q.u)}`), amount: amountOf(q.a) } }
+      // An agent's QR (AGENT-0101): the cash-out they started; a merchant's: pay them.
+      if (q.m && /^[A-Z]+-\d+$/.test(q.m)) return await findBusiness(q.m)
       if (q.m) return { target: { kind: 'merchant', merchant: await api<Merchant>(`/v1/merchants/${encodeURIComponent(q.m)}`) } }
       if (q.code && !/^\d{6}$/.test(q.code)) return await findBusiness(q.code)
       const query = q.i ? `id=${encodeURIComponent(q.i)}` : `code=${q.code}`
@@ -189,6 +193,8 @@ export default function Pay() {
         ? await api<MoneyResult>(`/v1/intents/${target.intent.id}/pay`, { body: { pin, method: target.method } })
         : await api<MoneyResult>('/v1/payments/merchant', { body: { merchantCode: merchant.code, amount, pin } })
       settled(res)
+      // Suggested next time on this screen (the merchant's or agent's own code, not a till's one-off code).
+      rememberPayee(isCashout || forAgent ? 'agent' : 'merchant', { key: merchant.code, title: name, amount })
       toast(isCashout ? t.cashout.collect(fmt(amount), name) : t.pay.paid(fmt(amount), name))
       router.back()
     } catch (e) {
@@ -250,6 +256,7 @@ export default function Pay() {
             <Text style={s.hint}>{t.pay.scanHint}</Text>
             <Button label={t.pay.fromGallery} icon="images-outline" variant="ghost" onPress={fromGallery} disabled={busy} />
             <Button label={forAgent ? t.pay.enterAgentCode : t.pay.enterCode} icon="keypad-outline" variant="ghost" onPress={() => { setMode('code'); setError(null) }} />
+            <RecentPayees group={forAgent ? 'agent' : 'merchant'} icon={forAgent ? 'cash-outline' : 'storefront-outline'} onPick={(p) => { setError(null); lookup({ code: p.key }) }} />
           </>
         ) : (
           <>
@@ -260,6 +267,7 @@ export default function Pay() {
             <Button label={t.pay.find} disabled={!CODE.test(code) || busy} onPress={() => lookup({ code })} />
             <UssdFallback fn="merchant" values={{ code: CODE.test(code) ? code : undefined }} details={CODE.test(code) ? [code] : undefined} />
             <Button label={t.pay.useCamera} icon="qr-code-outline" variant="ghost" onPress={() => { setMode('camera'); setError(null) }} />
+            <RecentPayees group={forAgent ? 'agent' : 'merchant'} icon={forAgent ? 'cash-outline' : 'storefront-outline'} onPick={(p) => { setError(null); lookup({ code: p.key }) }} />
           </>
         )}
         {busy && <ActivityIndicator color={colors.primary} style={{ marginTop: 16 }} />}

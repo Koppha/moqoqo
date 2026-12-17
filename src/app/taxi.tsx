@@ -1,7 +1,7 @@
 import * as Haptics from 'expo-haptics'
 import * as SecureStore from 'expo-secure-store'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { Animated, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
+import { Alert, Animated, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { QrCode } from '../components/QrCode'
 import { Avatar, Button, Header, Pill, Screen } from '../components/ui'
 import { useLightStatusBar } from '../components/useLightStatusBar'
@@ -13,12 +13,14 @@ import { useMoqoqo } from '../state/useMoqoqo'
 import { colors, radius } from '../theme'
 
 const KEY = 'sell_mode_v1'
-const DEFAULT_AMOUNTS = [12, 15, 18, 25]
+// Local taxi fare first (M17 in Maseru); the driver sets their own fare by long-pressing an amount.
+const DEFAULT_AMOUNTS = [17, 15, 20, 25]
 const MAX_AMOUNTS = 6
 /** Money that comes in from a customer: scanned QR, sent in a chat or tapped. */
 const INCOMING = new Set(['send', 'qr', 'tap', 'request', 'merchant'])
 
-interface Saved { amounts: number[]; label: string; shiftStart: string }
+/** fare: the driver's usual fare, chosen first every time Taxi mode opens. */
+interface Saved { amounts: number[]; label: string; shiftStart: string; fare?: number }
 
 function load(): Saved {
   const today = new Date()
@@ -29,7 +31,8 @@ function load(): Saved {
     const s = raw ? (JSON.parse(raw) as Partial<Saved>) : {}
     // A shift from an earlier day starts again today.
     const shiftStart = s.shiftStart && new Date(s.shiftStart) >= today ? s.shiftStart : fallback.shiftStart
-    return { amounts: s.amounts?.length ? s.amounts : fallback.amounts, label: s.label ?? '', shiftStart }
+    const amounts = s.amounts?.length ? s.amounts : fallback.amounts
+    return { amounts, label: s.label ?? '', shiftStart, fare: s.fare && amounts.includes(s.fare) ? s.fare : undefined }
   } catch {
     return fallback
   }
@@ -53,7 +56,7 @@ export default function TaxiMode() {
   const { toast } = useMoqoqo()
   useLightStatusBar()
   const [saved, setSaved] = useState(load)
-  const [amount, setAmount] = useState<number | null>(saved.amounts[0] ?? null)
+  const [amount, setAmount] = useState<number | null>(saved.fare ?? saved.amounts[0] ?? null)
   const [editingLabel, setEditingLabel] = useState(false)
   const [flash] = useState(() => new Animated.Value(0))
   const me = state.me
@@ -95,9 +98,15 @@ export default function TaxiMode() {
   }
   const remove = (a: number) => {
     const amounts = saved.amounts.filter((v) => v !== a)
-    update({ amounts })
+    update({ amounts, fare: saved.fare === a ? undefined : saved.fare })
     if (amount === a) setAmount(amounts[0] ?? null)
   }
+  /** Long-press an amount: make it the fare (first, chosen on opening) or remove it. */
+  const options = (a: number) => Alert.alert(fmt(a), '', [
+    { text: x.setFare, onPress: () => { update({ fare: a, amounts: [a, ...saved.amounts.filter((v) => v !== a)] }); setAmount(a); toast(x.fareSet(fmt(a))) } },
+    { text: x.remove, style: 'destructive', onPress: () => remove(a) },
+    { text: x.cancel, style: 'cancel' },
+  ])
   const endShift = () => {
     toast(x.shiftSummary(received.length, fmt(total)))
     update({ shiftStart: new Date().toISOString() })
@@ -129,7 +138,7 @@ export default function TaxiMode() {
       </Animated.View>
 
       <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={s.chips}>
-        {saved.amounts.map((a) => chip(amount === a, `M${a}`, () => setAmount(a), () => remove(a), a))}
+        {saved.amounts.map((a) => chip(amount === a, saved.fare === a ? `★ M${a}` : `M${a}`, () => setAmount(a), () => options(a), a))}
         {chip(false, x.other, other)}
         {chip(amount === null, x.anyAmount, () => setAmount(null))}
       </ScrollView>

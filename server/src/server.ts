@@ -4,6 +4,10 @@ import { createDb, type Db } from './db/index'
 import { migrate } from './db/migrate'
 import { ensurePartnerLogos } from './db/logos'
 import { ensureBillers, ensureDemoBusinessOwners, ensureFirstAdmin, seedDemo } from './db/seed'
+import { ensureDemoEvents } from './services/tickets'
+import { ensureDemoDriver } from './services/rides'
+import { ensureDemoStays } from './services/stays'
+import { ensureDemoFood } from './services/food'
 
 export interface Server extends BuiltApp {
   db: Db
@@ -22,6 +26,10 @@ export async function createServer(config: Config, opts: { logger?: boolean } & 
       for (const key of await ensurePartnerLogos(q)) log.info(`set the ${key} logo`)
       if (config.seed && (await seedDemo(q))) log.info('seeded demo data (all demo wallets use PIN 1234)')
       if (config.seed) await ensureDemoBusinessOwners(q)
+      if (config.seed) await ensureDemoEvents(q)
+      if (config.seed) await ensureDemoDriver(q)
+      if (config.seed) await ensureDemoStays(q)
+      if (config.seed) await ensureDemoFood(q)
       const admin = await ensureFirstAdmin(q, { email: config.adminEmail, password: config.adminPassword })
       if (admin?.generatedPassword) {
         // Printed once, straight to the console (not the structured log), and never stored in clear.

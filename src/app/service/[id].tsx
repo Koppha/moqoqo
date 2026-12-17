@@ -1,17 +1,19 @@
 import * as ImagePicker from 'expo-image-picker'
 import { Redirect, router, useLocalSearchParams } from 'expo-router'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
 import { checkServiceValues, localNumber, phoneNetwork, serviceAmount, serviceFee, type ServiceDef, type ServiceField, type ServiceQuote, type ServiceResult, type ServiceValues } from '../../../shared/api'
 import { ContactPickButton } from '../../components/ContactPickButton'
 import { Sheet } from '../../components/Sheet'
 import { Avatar, Button, Card, Header, Icon, Screen } from '../../components/ui'
+import { RecentPayees } from '../../components/RecentPayees'
 import { SavedAccounts } from '../../components/SavedAccounts'
 import { UssdFallback } from '../../components/UssdFallback'
 import { useT } from '../../i18n'
 import { api, errorCode, ApiFailure } from '../../lib/api'
 import { fmt, maskMsisdn, uid } from '../../lib/format'
 import { FORM_MAX } from '../../lib/layout'
+import { rememberPayee } from '../../lib/recentPayees'
 import { cachedService, useLocalized, useServices } from '../../lib/services'
 import { useDialogs } from '../../state/Dialogs'
 import { useMoqoqo } from '../../state/useMoqoqo'
@@ -53,12 +55,28 @@ function savableAccount(def: ServiceDef): string | null {
   return account && amount && others.length === 0 ? account.key : null
 }
 
-function ServiceForm({ def, title }: { def: ServiceDef; title: string }) {
+/** Who or what a payment went to (account, number, option), for Recent: the filled fields other than the amount and photos. */
+function payeeOf(def: ServiceDef, values: ServiceValues) {
+  const kept = def.fields.filter((f) => f.type !== 'amount' && f.type !== 'image' && f.type !== 'checkbox' && values[f.key]?.trim())
+  return {
+    key: kept.map((f) => values[f.key].trim()).join('|'),
+    title: kept.filter((f) => f.type !== 'select').map((f) => values[f.key].trim()).join(' · '),
+    values: Object.fromEntries(def.fields.filter((f) => f.type !== 'image' && values[f.key]?.trim()).map((f) => [f.key, values[f.key]])),
+  }
+}
+
+/**
+ * The form for one service. `submit` replaces the normal submit (EcoCash Business › Upgrade sends the KYC request for
+ * a customer); `intro` shows above the fields; `startEmpty` skips the person's own number as a default.
+ */
+export function ServiceForm({ def, title, submit, intro, startEmpty }: {
+  def: ServiceDef; title: string; submit?: (values: ServiceValues, pin: string, clientId: string) => Promise<ServiceResult>; intro?: ReactNode; startEmpty?: boolean
+}) {
   const t = useT()
   const L = useLocalized()
   const { state, settled, fail, toast } = useMoqoqo()
   const { askPin } = useDialogs()
-  const [values, setValues] = useState<ServiceValues>(() => ownNumberDefaults(def, state.me?.msisdn))
+  const [values, setValues] = useState<ServiceValues>(() => (startEmpty ? {} : ownNumberDefaults(def, state.me?.msisdn)))
   const [touched, setTouched] = useState(false)
   const [uploads, setUploads] = useState<Record<string, Upload>>({})
   const [quote, setQuote] = useState<ServiceQuote | null>(null)
@@ -104,8 +122,13 @@ function ServiceForm({ def, title }: { def: ServiceDef; title: string }) {
     if (!pin) return
     setBusy(true)
     try {
-      const res = await api<ServiceResult>(`/v1/services/${def.id}/submit`, { body: { values, pin, clientId: uid() } })
+      const res = submit ? await submit(values, pin, uid()) : await api<ServiceResult>(`/v1/services/${def.id}/submit`, { body: { values, pin, clientId: uid() } })
       if (res.transaction && res.balance !== undefined) settled({ balance: res.balance, transaction: res.transaction })
+      if (money) {
+        // Suggested at the top of this form next time (the last 4 paid).
+        const p = payeeOf(def, values)
+        rememberPayee(`service:${def.id}`, { ...p, title: q.recipientName ? `${q.recipientName} · ${p.title}` : p.title || title, amount: amount ?? q.total })
+      }
       setResult(res)
     } catch (e) {
       if (e instanceof ApiFailure && errorCode(e) === 'VALIDATION' && e.message) toast(e.message)
@@ -157,7 +180,10 @@ function ServiceForm({ def, title }: { def: ServiceDef; title: string }) {
       <Header title={title} />
       <View style={s.body}>
         {def.id === 'svc-airtime' && <UssdFallback fn="airtime" />}
+        {intro}
         {def.description.en ? <Text style={s.desc}>{L(def.description)}</Text> : null}
+        {money && <RecentPayees group={`service:${def.id}`} icon={def.id === 'svc-airtime' ? 'phone-portrait-outline' : 'receipt-outline'}
+          selectedKey={payeeOf(def, values).key} onPick={(p) => { setValues(p.values ?? {}); setTouched(false) }} />}
         {def.fields.map((f) => (
           <View key={f.key} style={{ marginBottom: 16 }}>
             {f.type !== 'checkbox' && <Text style={s.label}>{L(f.label)}{f.required ? '' : ` ${t.svc.optional}`}</Text>}
