@@ -139,6 +139,8 @@ export default function Pay() {
     setBusy(true)
     try {
       const found = await readQrFromImage(picked.assets[0].uri)
+      const cause = found.map((d) => /^moqoqo:\/\/donate\/([A-Za-z0-9-]+)$/.exec(d.trim())).find(Boolean)
+      if (cause) { scanned.current = true; setBusy(false); return router.replace({ pathname: '/donate/[code]', params: { code: cause[1].toUpperCase() } }) }
       const q = found.map(parse).find((x) => x !== null)
       if (!q) {
         setBusy(false)
@@ -154,6 +156,9 @@ export default function Pay() {
 
   const onScan = ({ data }: { data: string }) => {
     if (scanned.current || busy) return
+    // A donation cause's QR: open the cause.
+    const cause = /^moqoqo:\/\/donate\/([A-Za-z0-9-]+)$/.exec(data.trim())
+    if (cause) { scanned.current = true; return router.replace({ pathname: '/donate/[code]', params: { code: cause[1].toUpperCase() } }) }
     const q = parse(data)
     if (!q) return setError(t.pay.notMoqoqo)
     scanned.current = true

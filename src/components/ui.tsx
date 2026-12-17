@@ -61,7 +61,7 @@ export function Header({ title, back = true, right, dark }: { title: string; bac
     <View style={s.header}>
       <View style={s.headerSide}>
         {back && (
-          <Pressable accessibilityLabel={t.common.back} onPress={() => router.back()} style={[s.circleBtn, dark && s.circleBtnDark]}>
+          <Pressable accessibilityLabel={t.common.back} onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))} style={[s.circleBtn, dark && s.circleBtnDark]}>
             <Icon name="arrow-back" size={20} color={fg} />
           </Pressable>
         )}

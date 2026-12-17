@@ -1,7 +1,7 @@
 import { router } from 'expo-router'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
-import type { FoodOrder, FoodQuote, FoodRestaurant, RidePlace, RidePoint } from '../../../shared/api'
+import type { FoodHome, FoodOrder, FoodPayMethod, FoodQuote, FoodRestaurant, RidePlace, RidePoint } from '../../../shared/api'
 import { RideMap, type RidePin } from '../../components/RideMap'
 import { Button, Card, Header, Icon, Screen, SectionTitle } from '../../components/ui'
 import { useT } from '../../i18n'
@@ -28,7 +28,14 @@ export default function Checkout() {
   const [note, setNote] = useState('')
   const [quote, setQuote] = useState<FoodQuote | null>(null)
   const [busy, setBusy] = useState(false)
+  const [payMethod, setPayMethod] = useState<FoodPayMethod>('ecocash')
+  const [cash, setCash] = useState<{ enabled: boolean; max: number }>({ enabled: false, max: 0 })
   const clientId = useRef(newClientId())
+
+  // Cash on delivery: switched on (and capped) in the portal.
+  useEffect(() => {
+    api<FoodHome>('/v1/food').then((h) => setCash({ enabled: h.cashEnabled, max: h.maxCashOrder })).catch(() => {})
+  }, [])
 
   const restaurantId = cart?.restaurantId
   useEffect(() => {
@@ -75,12 +82,13 @@ export default function Checkout() {
 
   const place = async () => {
     if (!quote || !drop || quote.problem) return
-    const pin = await askPin({ label: f.pinLabel(fmt(quote.total)), amount: quote.total })
-    if (!pin) return
+    // EcoCash: held with the PIN until delivery. Cash: nothing is taken now; the courier collects it at the door.
+    const pin = payMethod === 'cash' ? undefined : await askPin({ label: f.pinLabel(fmt(quote.total)), amount: quote.total })
+    if (payMethod !== 'cash' && !pin) return
     setBusy(true)
     try {
       const order = await api<FoodOrder>('/v1/food/orders', {
-        body: { restaurantId: cart.restaurantId, items: lines, drop, note: note.trim() || undefined, pin, clientId: clientId.current },
+        body: { restaurantId: cart.restaurantId, items: lines, drop, note: note.trim() || undefined, payMethod, pin, clientId: clientId.current },
       })
       clientId.current = newClientId()
       clearCart()
@@ -92,7 +100,8 @@ export default function Checkout() {
     }
   }
 
-  const ok = !!quote && !quote.problem && !!drop
+  const cashTooBig = !!quote && quote.total > cash.max
+  const ok = !!quote && !quote.problem && !!drop && !(payMethod === 'cash' && (cashTooBig || !cash.enabled))
   return (
     <Screen style={{ gap: 12 }} footer={(
       <View style={s.footer}>
@@ -145,7 +154,21 @@ export default function Checkout() {
           </>
         )}
       </Card>
-      <Text style={s.note}>{f.held}</Text>
+      {cash.enabled ? (
+        <>
+          <Text style={s.label}>{f.payWith}</Text>
+          <View style={s.payRow}>
+            {(['ecocash', 'cash'] as const).map((m) => (
+              <Pressable key={m} accessibilityRole="radio" accessibilityState={{ selected: payMethod === m }} onPress={() => setPayMethod(m)} style={[s.payChip, payMethod === m && s.payOn]}>
+                <Icon name={m === 'cash' ? 'cash-outline' : 'wallet-outline'} size={16} color={payMethod === m ? '#fff' : FOOD} />
+                <Text style={[s.payText, payMethod === m && { color: '#fff' }]}>{m === 'cash' ? f.payCash : f.payEcocash}</Text>
+              </Pressable>
+            ))}
+          </View>
+        </>
+      ) : null}
+      {payMethod === 'cash' && cashTooBig ? <Text style={s.problem}>{f.cashTooBig(fmt(cash.max))}</Text> : null}
+      <Text style={s.note}>{payMethod === 'cash' ? f.cashHint : f.held}</Text>
     </Screen>
   )
 }
@@ -161,6 +184,10 @@ function Row({ label, value, bold }: { label: string; value: string; bold?: bool
 
 const s = StyleSheet.create({
   footer: { paddingHorizontal: 16, paddingBottom: 20 },
+  payRow: { flexDirection: 'row', gap: 8 },
+  payChip: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, borderRadius: radius.pill, borderWidth: 1.5, borderColor: FOOD },
+  payOn: { backgroundColor: FOOD },
+  payText: { fontWeight: '700', fontSize: 13.5, color: FOOD },
   empty: { color: colors.muted, textAlign: 'center', marginVertical: 24 },
   line: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   lineName: { fontSize: 15, fontWeight: '700', color: colors.text },

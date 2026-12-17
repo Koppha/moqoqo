@@ -59,7 +59,6 @@ export const MINI_APPS: MiniApp[] = [
   { id: 'taxi', section: 'business', icon: 'bus', color: '#E0482F', href: '/taxi' },
   { id: 'softpos', section: 'business', icon: 'storefront', color: '#16A34A', href: '/taxi' },
   { id: 'payroll', section: 'business', icon: 'briefcase', color: '#0F766E', toast: 'payroll' },
-  { id: 'home', section: 'more', icon: 'home', color: '#E0482F', toast: 'home' },
   { id: 'agents', section: 'more', icon: 'location', color: '#5B2C9F', href: '/places' },
   { id: 'wool', section: 'more', icon: 'leaf', color: '#65A30D', toast: 'wool' },
 ]

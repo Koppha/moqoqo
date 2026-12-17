@@ -8,9 +8,15 @@
 // gets the subtotal less ETL's commission and the courier gets the delivery fee ('market_payout'). ETL keeps the
 // commission and the service fee. Rejected, not accepted in time, or cancelled before pickup: everything goes back
 // ('market_refund'). All amounts are PLACEHOLDERS (Portal › Food › Settings) until ETL confirms.
+//
+// Cash on delivery (the customer's choice at checkout, a portal switch): nothing is held. The courier collects the whole
+// total at the door, still only with the customer's code. The restaurant is paid food less commission by EcoCash as
+// usual; the courier keeps the delivery fee from the cash, and the food + service fee is taken from the courier's
+// wallet, or added to the cash balance they owe (the SAME balance and limit as Rides cash commission: over the limit
+// they can't go online for rides or deliveries). Rejected, expired or cancelled cash orders: nothing to refund.
 import type {
   AdminFoodOrder, AdminFoodRestaurant, FoodCartLine, FoodCategory, FoodCourierCard, FoodCourierHome, FoodExtra, FoodHome, FoodItem, FoodItemBody,
-  FoodKitchen, FoodKitchenRestaurant, FoodOffer, FoodOrder, FoodOrderBody, FoodOrderLine, FoodOrderStatus, FoodQuote, FoodRestaurant,
+  FoodKitchen, FoodKitchenRestaurant, FoodOffer, FoodOrder, FoodOrderBody, FoodOrderLine, FoodOrderStatus, FoodPayMethod, FoodQuote, FoodRestaurant,
   FoodRestaurantBody, FoodRestaurantCard, FoodRestaurantStatus, FoodSettings, FoodSummary, Page, RidePoint,
 } from '../../../shared/api'
 import type { Ctx } from '../context'
@@ -22,7 +28,7 @@ import { iso } from '../lib/time'
 import type { Outbox } from '../realtime/outbox'
 import { getSetting, setSetting } from './maintenance'
 import { checkPin } from './pins'
-import { distanceKm, nearbyDrivers, type DriverRow } from './rides'
+import { debitDriverOrOwe, distanceKm, driverOverCashLimit, getRideSettings, nearbyDrivers, type DriverRow } from './rides'
 import { getUsers, type UserRow } from './users'
 
 // ---------- settings ----------
@@ -38,6 +44,9 @@ export const DEFAULT_FOOD: FoodSettings = {
   dispatchAt: 'accepted',
   courierRadiusKm: 5,
   offerMinutes: 3,
+  cashEnabled: true,
+  maxCashOrder: 500,
+  newCustomerCashPerDay: 3,
   cuisines: [
     { id: 'basotho', name: 'Basotho meals' },
     { id: 'fast-food', name: 'Fast food' },
@@ -81,7 +90,10 @@ interface OrderRow {
   note: string | null; code: string; code_attempts: number; held_tx: string | null; accept_by: Date; offered_at: Date | null; offer_round: number
   accepted_at: Date | null; ready_at: Date | null; courier_at: Date | null; picked_up_at: Date | null; delivered_at: Date | null; cancelled_at: Date | null
   cancelled_by: 'customer' | 'restaurant' | 'admin' | 'system' | null; cancel_reason: string | null; created_at: Date
+  pay_method: FoodPayMethod; cash_debit: 'paid' | 'owed' | null
 }
+/** What the customer is told about their money when an order doesn't go ahead. */
+const moneyBack = (o: OrderRow) => (o.pay_method === 'cash' ? 'Nothing was charged.' : `${formatM(Number(o.total_cents))} is back in your wallet.`)
 type CourierRow = DriverRow & { delivers?: boolean }
 
 const ACTIVE: FoodOrderStatus[] = ['placed', 'accepted', 'preparing', 'ready', 'picked_up']
@@ -200,7 +212,7 @@ async function toOrders(q: Queryable, rows: OrderRow[], viewerId: string): Promi
     const as: FoodOrder['as'] = o.customer_id === viewerId ? 'customer' : o.owner_id === viewerId ? 'restaurant' : 'courier'
     const subtotal = Number(o.subtotal_cents)
     const out: FoodOrder = {
-      id: o.id, reference: o.reference, as, status: o.status,
+      id: o.id, reference: o.reference, as, status: o.status, payMethod: o.pay_method,
       restaurant: { id: r.id, name: r.name, address: r.address, lat: Number(r.lat), lng: Number(r.lng), ...(r.photo ? { photo: r.photo } : {}) },
       lines: linesOf(o), subtotal: fromCents(subtotal), deliveryFee: fromCents(Number(o.delivery_fee_cents)), serviceFee: fromCents(Number(o.service_fee_cents)),
       total: fromCents(Number(o.total_cents)), distanceKm: Number(o.distance_km), drop: { name: o.drop_name, lat: Number(o.drop_lat), lng: Number(o.drop_lng) },
@@ -219,6 +231,7 @@ async function toOrders(q: Queryable, rows: OrderRow[], viewerId: string): Promi
       // Never the customer's phone number: first name only.
       out.customerName = firstName(users.get(o.customer_id)?.name ?? 'Customer')
       out.payout = as === 'restaurant' ? fromCents(subtotal - Number(o.commission_cents)) : fromCents(Number(o.delivery_fee_cents))
+      if (as === 'courier' && o.pay_method === 'cash') out.cashToCollect = fromCents(Number(o.total_cents))
     }
     const d = o.courier_id ? couriers.get(o.courier_id) : undefined
     if (d) {
@@ -261,7 +274,7 @@ export async function foodHome(ctx: Ctx, me: UserRow, at: RidePoint | null, sear
   // Open first, then nearest.
   cards.sort((a, b) => Number(b.openNow) - Number(a.openNow) || (a.distanceKm ?? 0) - (b.distanceKm ?? 0))
   const mine = await ctx.db.query<OrderRow>('SELECT * FROM food_orders WHERE customer_id = $1 AND status = ANY($2) ORDER BY created_at DESC', [me.id, ACTIVE])
-  return { enabled: s.enabled, cuisines: s.cuisines, restaurants: cards, current: await toOrders(ctx.db, mine, me.id), serviceFee: s.serviceFee }
+  return { enabled: s.enabled, cuisines: s.cuisines, restaurants: cards, current: await toOrders(ctx.db, mine, me.id), serviceFee: s.serviceFee, cashEnabled: s.cashEnabled, maxCashOrder: s.maxCashOrder }
 }
 
 export async function restaurantFor(q: Queryable, id: string, at: RidePoint | null): Promise<FoodRestaurant> {
@@ -335,7 +348,26 @@ async function payOut(ctx: Ctx, q: Queryable, out: Outbox, kind: 'market_payout'
   for (const [uid, c] of r.balances) out.balance(uid, c)
 }
 async function refund(ctx: Ctx, q: Queryable, out: Outbox, o: OrderRow, why: string) {
+  // Cash on delivery: nothing was taken, so nothing goes back.
+  if (o.pay_method === 'cash') return
   await payOut(ctx, q, out, 'market_refund', o.customer_id, Number(o.total_cents), `Food ${o.reference} · ${why}`)
+}
+
+/** Cash on delivery rules (portal): switched on, total within the cash limit, and new customers limited per day. */
+async function checkCashAllowed(q: Queryable, s: FoodSettings, me: UserRow, totalCents: number) {
+  if (!s.cashEnabled) throw validation('Cash on delivery isn’t available right now. Pay with EcoCash')
+  const max = Math.round(s.maxCashOrder * 100)
+  if (totalCents > max) throw validation(`Cash on delivery is for orders up to ${formatM(max)}. Pay with EcoCash`)
+  const [done] = await q.query<{ id: string }>(`SELECT id FROM food_orders WHERE customer_id = $1 AND status = 'delivered' LIMIT 1`, [me.id])
+  if (done) return
+  // Lesotho midnight as a UTC instant.
+  const local = new Date(Date.now() + 2 * 3_600_000)
+  const day = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - 2 * 3_600_000)
+  const [{ n }] = await q.query<{ n: string | number }>(
+    `SELECT count(*) AS n FROM food_orders WHERE customer_id = $1 AND pay_method = 'cash' AND created_at >= $2`, [me.id, day])
+  if (Number(n) >= s.newCustomerCashPerDay) {
+    throw validation(`You can place ${s.newCustomerCashPerDay} cash orders a day until your first order is delivered. Pay with EcoCash`)
+  }
 }
 
 export async function placeOrder(ctx: Ctx, me: UserRow, b: FoodOrderBody): Promise<FoodOrder> {
@@ -347,24 +379,28 @@ export async function placeOrder(ctx: Ctx, me: UserRow, b: FoodOrderBody): Promi
   const p = await price(ctx.db, s, r, b.items, b.drop)
   if (p.problem) throw validation(p.problem)
   paymentCents(fromCents(p.total), 'total')
-  await checkPin(ctx.db, me, b.pin)
+  const method: FoodPayMethod = b.payMethod ?? 'ecocash'
+  if (method === 'cash') await checkCashAllowed(ctx.db, s, me, p.total)
+  else await checkPin(ctx.db, me, b.pin)
   const id = await ctx.tx(async (q, out) => {
     const orderId = newId()
     const [{ reference }] = await q.query<{ reference: string }>(`SELECT 'FD-' || lpad(nextval('food_order_seq')::text, 6, '0') AS reference`)
     const commission = Math.round((p.subtotal * s.commissionPercent) / 100)
     await q.query(
       `INSERT INTO food_orders (id, reference, client_id, customer_id, restaurant_id, owner_id, status, items, subtotal_cents, delivery_fee_cents, service_fee_cents,
-         total_cents, commission_percent, commission_cents, distance_km, drop_name, drop_lat, drop_lng, note, code, accept_by)
-       VALUES ($1, $2, $3, $4, $5, $6, 'placed', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, now() + make_interval(mins => $20))`,
+         total_cents, commission_percent, commission_cents, distance_km, drop_name, drop_lat, drop_lng, note, code, accept_by, pay_method)
+       VALUES ($1, $2, $3, $4, $5, $6, 'placed', $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, now() + make_interval(mins => $20), $21)`,
       [orderId, reference, b.clientId, me.id, r.id, r.owner_id, JSON.stringify(p.lines), p.subtotal, p.delivery, p.service, p.total, s.commissionPercent, commission,
-        p.roadKm, b.drop.name.trim().slice(0, 120) || 'Delivery address', b.drop.lat, b.drop.lng, b.note?.trim().slice(0, 300) || null, randomDigits(4), s.acceptMinutes],
+        p.roadKm, b.drop.name.trim().slice(0, 120) || 'Delivery address', b.drop.lat, b.drop.lng, b.note?.trim().slice(0, 300) || null, randomDigits(4), s.acceptMinutes, method],
     )
-    const held = await hold(ctx, q, out, me.id, p.total, `Food ${reference} · ${r.name} (held until it’s delivered)`)
-    await q.query('UPDATE food_orders SET held_tx = $2 WHERE id = $1', [orderId, held])
+    if (method === 'ecocash') {
+      const held = await hold(ctx, q, out, me.id, p.total, `Food ${reference} · ${r.name} (held until it’s delivered)`)
+      await q.query('UPDATE food_orders SET held_tx = $2 WHERE id = $1', [orderId, held])
+    }
     const count = p.lines.reduce((a, l) => a + l.qty, 0)
     out.notify({
       userIds: [r.owner_id], category: 'requests', title: 'New food order',
-      body: `${reference} · ${count} item${count === 1 ? '' : 's'} · ${formatM(p.subtotal)}. Accept within ${s.acceptMinutes} minutes.`, data: kitchenUrl,
+      body: `${reference} · ${count} item${count === 1 ? '' : 's'} · ${formatM(p.subtotal)}${method === 'cash' ? ' (cash on delivery: EcoCash still pays you)' : ''}. Accept within ${s.acceptMinutes} minutes.`, data: kitchenUrl,
     })
     return orderId
   })
@@ -404,7 +440,7 @@ export async function cancelOrder(ctx: Ctx, me: UserRow, id: string, reason?: st
       if (!why) throw validation('Say why, so the customer knows')
       await refund(ctx, q, out, o, `cancelled by the restaurant: money back`)
       await q.query(`UPDATE food_orders SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'restaurant', cancel_reason = $2, updated_at = now() WHERE id = $1`, [id, why])
-      out.notify({ userIds: [o.customer_id], category: 'money', title: 'Order cancelled', body: `The restaurant cancelled ${o.reference}: ${why}. ${formatM(Number(o.total_cents))} is back in your wallet.`, data: orderUrl(id) })
+      out.notify({ userIds: [o.customer_id], category: 'money', title: 'Order cancelled', body: `The restaurant cancelled ${o.reference}: ${why}. ${moneyBack(o)}`, data: orderUrl(id) })
       if (o.courier_id) out.notify({ userIds: [o.courier_id], category: 'requests', title: 'Delivery cancelled', body: `${o.reference} was cancelled by the restaurant.`, data: courierUrl })
       return
     }
@@ -559,7 +595,7 @@ export async function kitchenStep(ctx: Ctx, me: UserRow, id: string, step: 'acce
     const s = await getFoodSettings(q)
     const r = await restaurantRow(q, o.restaurant_id)
     if (step === 'accept') {
-      if (o.status !== 'placed') throw conflict(o.status === 'expired' ? 'Too late: this order expired and the customer got their money back' : `This order is ${o.status.replace('_', ' ')}`)
+      if (o.status !== 'placed') throw conflict(o.status === 'expired' ? 'Too late: this order expired' : `This order is ${o.status.replace('_', ' ')}`)
       await q.query(`UPDATE food_orders SET status = 'accepted', accepted_at = now(), updated_at = now() WHERE id = $1`, [id])
       out.notify({ userIds: [o.customer_id], category: 'requests', title: 'Order accepted', body: `${r.name} is making ${o.reference}. About ${r.prep_minutes + travelMinutes(Number(o.distance_km)) + 5} minutes.`, data: orderUrl(id) })
       if (s.dispatchAt === 'accepted') await offerToCouriers(q, out, { ...o, status: 'accepted' }, s, 0)
@@ -570,7 +606,7 @@ export async function kitchenStep(ctx: Ctx, me: UserRow, id: string, step: 'acce
       const why = reason?.trim().slice(0, 200) || 'The restaurant can’t take it right now'
       await refund(ctx, q, out, o, 'the restaurant couldn’t take it: money back')
       await q.query(`UPDATE food_orders SET status = 'rejected', cancelled_at = now(), cancelled_by = 'restaurant', cancel_reason = $2, updated_at = now() WHERE id = $1`, [id, why])
-      out.notify({ userIds: [o.customer_id], category: 'money', title: 'Order not accepted', body: `${r.name} couldn’t take ${o.reference}: ${why}. ${formatM(Number(o.total_cents))} is back in your wallet.`, data: orderUrl(id) })
+      out.notify({ userIds: [o.customer_id], category: 'money', title: 'Order not accepted', body: `${r.name} couldn’t take ${o.reference}: ${why}. ${moneyBack(o)}`, data: orderUrl(id) })
       return
     }
     if (step === 'preparing') {
@@ -611,8 +647,10 @@ const radiusFor = (s: FoodSettings, round: number) => s.courierRadiusKm * (1 + M
 async function offerToCouriers(q: Queryable, out: Outbox, o: OrderRow, s: FoodSettings, round: number, except?: string) {
   const r = await restaurantRow(q, o.restaurant_id)
   await q.query('UPDATE food_orders SET offered_at = now(), offer_round = $2 WHERE id = $1', [o.id, round])
+  const limit = Math.round((await getRideSettings(q)).driverDebtLimit * 100)
   const near = (await nearbyDrivers(q, { lat: Number(r.lat), lng: Number(r.lng) }, radiusFor(s, round), except))
-    .filter((x) => (x.driver as CourierRow).delivers && x.driver.user_id !== o.customer_id && x.driver.user_id !== o.owner_id)
+    .filter((x) => (x.driver as CourierRow).delivers && x.driver.user_id !== o.customer_id && x.driver.user_id !== o.owner_id
+      && Number(x.driver.commission_owed_cents) <= limit)
   const free: string[] = []
   for (const x of near) if (!(await courierBusy(q, x.driver.user_id))) free.push(x.driver.user_id)
   if (!free.length) return
@@ -631,10 +669,12 @@ export async function courierHome(ctx: Ctx, me: UserRow): Promise<FoodCourierHom
   // Lesotho midnight as a UTC instant.
   const day = new Date(Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate()) - 2 * 3_600_000)
   const [e] = await ctx.db.query<{ c: string | number | null }>(`SELECT sum(delivery_fee_cents) AS c FROM food_orders WHERE courier_id = $1 AND status = 'delivered' AND delivered_at >= $2`, [me.id, day])
+  const rs = await getRideSettings(ctx.db)
   return {
     approved: d?.status === 'approved', delivers: !!d?.delivers, online: !!d?.online && d?.status === 'approved',
     current: orders.find((o) => COURIER_BUSY.includes(o.status)) ?? null, recent: orders.filter((o) => !COURIER_BUSY.includes(o.status)),
     earnedToday: fromCents(Number(e?.c ?? 0)),
+    cashOwed: fromCents(Number(d?.commission_owed_cents ?? 0)), debtLimit: rs.driverDebtLimit,
   }
 }
 
@@ -651,6 +691,7 @@ export async function courierOffers(ctx: Ctx, me: UserRow): Promise<FoodOffer[]>
   const d = await requireCourier(ctx.db, me)
   if (!d.online || d.lat == null || d.lng == null) return []
   if (await courierBusy(ctx.db, me.id)) return []
+  if (await driverOverCashLimit(ctx.db, me.id)) return []
   const s = await getFoodSettings(ctx.db)
   const rows = await ctx.db.query<OrderRow & { r_name: string; r_address: string; r_lat: number; r_lng: number }>(
     `SELECT o.*, r.name AS r_name, r.address AS r_address, r.lat AS r_lat, r.lng AS r_lng FROM food_orders o JOIN food_restaurants r ON r.id = o.restaurant_id
@@ -668,6 +709,7 @@ export async function courierOffers(ctx: Ctx, me: UserRow): Promise<FoodOffer[]>
       id: o.id, reference: o.reference, restaurant: { name: o.r_name, address: o.r_address, lat: Number(o.r_lat), lng: Number(o.r_lng) },
       drop: { name: o.drop_name, lat: Number(o.drop_lat), lng: Number(o.drop_lng) }, toRestaurantKm: round2(km * ROAD_FACTOR), distanceKm: Number(o.distance_km),
       fee: fromCents(Number(o.delivery_fee_cents)), status: o.status, items: json<StoredLine[]>(o.items, []).reduce((a, l) => a + l.qty, 0),
+      payMethod: o.pay_method, ...(o.pay_method === 'cash' ? { cashToCollect: fromCents(Number(o.total_cents)) } : {}),
     }))
 }
 
@@ -683,6 +725,7 @@ export async function takeDelivery(ctx: Ctx, me: UserRow, id: string): Promise<F
     const d = await requireCourier(q, me)
     if (!d.online) throw conflict('Go online to take deliveries')
     if (await courierBusy(q, me.id)) throw conflict('Finish your current trip first')
+    if (await driverOverCashLimit(q, me.id)) throw forbidden(`Pay the ${formatM(Number(d.commission_owed_cents))} you owe EcoCash from cash trips and orders first`)
     const s = await getFoodSettings(q)
     // Atomic: the first courier to take it wins.
     const [o] = await q.query<OrderRow>(
@@ -728,16 +771,25 @@ export async function deliver(ctx: Ctx, me: UserRow, id: string, code: string): 
     const r = await restaurantRow(q, o.restaurant_id)
     await payOut(ctx, q, out, 'market_payout', o.owner_id, toRestaurant,
       `Food ${o.reference} · ${r.name} (food ${formatM(subtotal)} less ${Number(o.commission_percent)}% commission)`)
-    await payOut(ctx, q, out, 'market_payout', me.id, Number(o.delivery_fee_cents), `Food delivery ${o.reference} · ${r.name} → ${o.drop_name}`)
+    const cash = o.pay_method === 'cash'
+    // Cash on delivery: the courier keeps the delivery fee from the cash they collected (paid below for EcoCash orders).
+    if (!cash) await payOut(ctx, q, out, 'market_payout', me.id, Number(o.delivery_fee_cents), `Food delivery ${o.reference} · ${r.name} → ${o.drop_name}`)
     await q.query(`UPDATE food_orders SET status = 'delivered', delivered_at = now(), updated_at = now() WHERE id = $1`, [id])
-    out.notify({ userIds: [o.customer_id], category: 'money', title: 'Delivered', body: `Enjoy! You paid ${formatM(Number(o.total_cents))} for ${o.reference} from ${r.name}.`, data: orderUrl(id) })
+    out.notify({ userIds: [o.customer_id], category: 'money', title: 'Delivered', body: `Enjoy! You paid ${formatM(Number(o.total_cents))}${cash ? ' in cash' : ''} for ${o.reference} from ${r.name}.`, data: orderUrl(id) })
     out.notify({ userIds: [o.owner_id], category: 'money', title: 'Order paid', body: `${formatM(toRestaurant)} for ${o.reference} is in your wallet.`, data: kitchenUrl, channels: ['push'] })
-    out.notify({ userIds: [me.id], category: 'money', title: 'Delivery fee received', body: `${formatM(Number(o.delivery_fee_cents))} for ${o.reference} is in your wallet.`, data: courierUrl, channels: ['push'] })
+    if (!cash) out.notify({ userIds: [me.id], category: 'money', title: 'Delivery fee received', body: `${formatM(Number(o.delivery_fee_cents))} for ${o.reference} is in your wallet.`, data: courierUrl, channels: ['push'] })
     return false
   })
   if (wrong) {
     await ctx.db.query('UPDATE food_orders SET code_attempts = code_attempts + 1 WHERE id = $1', [id])
     throw validation('That isn’t the customer’s delivery code')
+  }
+  const o = await orderRow(ctx.db, id)
+  if (o.pay_method === 'cash' && !o.cash_debit) {
+    // The courier holds the cash: food + service fee comes from their wallet, or is added to what they owe (shared with Rides).
+    const owe = Number(o.subtotal_cents) + Number(o.service_fee_cents)
+    const result = await debitDriverOrOwe(ctx, me.id, owe, `Food ${o.reference} · cash collected (food ${formatM(Number(o.subtotal_cents))} + service fee ${formatM(Number(o.service_fee_cents))})`, 'market')
+    await ctx.db.query('UPDATE food_orders SET cash_debit = $2 WHERE id = $1', [id, result])
   }
   return orderFor(ctx, me, id)
 }
@@ -755,7 +807,7 @@ export async function sweep(ctx: Ctx): Promise<number> {
         if (o.status !== 'placed' || new Date(o.accept_by).getTime() > Date.now()) return
         await refund(ctx, q, out, o, 'the restaurant didn’t answer: money back')
         await q.query(`UPDATE food_orders SET status = 'expired', cancelled_at = now(), cancelled_by = 'system', cancel_reason = 'Not accepted in time', updated_at = now() WHERE id = $1`, [id])
-        out.notify({ userIds: [o.customer_id], category: 'money', title: 'Order not accepted', body: `The restaurant didn’t accept ${o.reference} in time. ${formatM(Number(o.total_cents))} is back in your wallet.`, data: orderUrl(id) })
+        out.notify({ userIds: [o.customer_id], category: 'money', title: 'Order not accepted', body: `The restaurant didn’t accept ${o.reference} in time. ${moneyBack(o)}`, data: orderUrl(id) })
         out.notify({ userIds: [o.owner_id], category: 'requests', title: 'Order missed', body: `${o.reference} expired because nobody accepted it.`, data: kitchenUrl })
         n++
       })
@@ -908,7 +960,7 @@ export async function adminOrders(q: Queryable, status: FoodOrderStatus | null, 
   return {
     items: rows.map((o) => {
       const a: AdminFoodOrder = {
-        id: o.id, reference: o.reference, status: o.status, restaurantName: o.r_name, customerName: users.get(o.customer_id)?.name ?? '',
+        id: o.id, reference: o.reference, status: o.status, payMethod: o.pay_method, restaurantName: o.r_name, customerName: users.get(o.customer_id)?.name ?? '',
         subtotal: fromCents(Number(o.subtotal_cents)), deliveryFee: fromCents(Number(o.delivery_fee_cents)), serviceFee: fromCents(Number(o.service_fee_cents)),
         total: fromCents(Number(o.total_cents)), commission: o.status === 'delivered' ? fromCents(Number(o.commission_cents)) : 0, createdAt: iso(o.created_at),
       }
@@ -931,7 +983,7 @@ export async function adminCancelOrder(ctx: Ctx, id: string, reason: string): Pr
     await q.query(`UPDATE food_orders SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'admin', cancel_reason = $2, updated_at = now() WHERE id = $1`, [id, reason])
     out.notify({
       userIds: [o.customer_id, o.owner_id, ...(o.courier_id ? [o.courier_id] : [])], category: 'requests', title: 'Order cancelled',
-      body: `EcoCash cancelled ${o.reference}: ${reason}. The customer got their money back.`, data: orderUrl(id),
+      body: `EcoCash cancelled ${o.reference}: ${reason}. ${o.pay_method === 'cash' ? 'Nothing was charged (cash on delivery).' : 'The customer got their money back.'}`, data: orderUrl(id),
     })
   })
 }

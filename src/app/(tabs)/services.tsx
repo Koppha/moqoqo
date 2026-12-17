@@ -2,6 +2,7 @@ import { StyleSheet, Text, View } from 'react-native'
 import { AdvertBanners } from '../../components/AdvertBanners'
 import { MiniAppTile, ShortcutTile, useOpenMiniApp } from '../../components/MiniApps'
 import { serviceIcon, useLocalized, useServices } from '../../lib/services'
+import { apiUrl } from '../../lib/server'
 import { openService } from '../../components/RecentsPanel'
 import { Card, Screen } from '../../components/ui'
 import { useT } from '../../i18n'
@@ -17,6 +18,9 @@ export default function Services() {
   const L = useLocalized()
   // Portal-defined services for the Services tab (Airtime, Bundles, …).
   const { services } = useServices('services')
+  // Every portal service, for the billers a section also lists (Insurance: the Pay bill › Insurance billers).
+  const { services: all } = useServices()
+  const billersIn = (section: string) => (section === 'insurance' ? all.filter((sv) => sv.category === 'insurance').sort((a, b) => a.sort - b.sort) : [])
   return (
     <Screen maxWidth={tablet ? 1100 : undefined}>
       <Text style={v.title}>{t.services.title}</Text>
@@ -27,7 +31,7 @@ export default function Services() {
           <Text style={v.section}>{t.svc.everyday}</Text>
           <View style={v.grid}>
             {services.map((sv) => (
-              <ShortcutTile key={sv.id} icon={serviceIcon(sv)} color={sv.color} label={L(sv.name)} onPress={() => openService(sv.id)} />
+              <ShortcutTile key={sv.id} icon={serviceIcon(sv)} color={sv.color} image={sv.image ? apiUrl() + sv.image : null} label={L(sv.name)} onPress={() => openService(sv.id)} />
             ))}
           </View>
         </Card>
@@ -35,11 +39,13 @@ export default function Services() {
       <View style={tablet && v.columns}>
         {SECTION_ORDER.map((section) => {
           const apps = MINI_APPS.filter((a) => a.section === section && !a.homeOnly)
+          const billers = billersIn(section)
           return (
             <Card key={section} style={[{ marginBottom: 14 }, tablet && v.half]}>
               <Text style={v.section}>{t.services.sections[section]}</Text>
               <View style={v.grid}>
                 {apps.map((app) => <MiniAppTile key={app.id} app={app} onPress={() => open(app)} />)}
+                {billers.map((sv) => <ShortcutTile key={sv.id} icon={serviceIcon(sv)} color={sv.color} image={sv.image ? apiUrl() + sv.image : null} label={L(sv.name)} onPress={() => openService(sv.id)} />)}
               </View>
             </Card>
           )

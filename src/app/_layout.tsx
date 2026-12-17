@@ -120,6 +120,15 @@ function Navigator({ signedIn, onboarded, mode }: { signedIn: boolean; onboarded
           <Stack.Screen name="society/apply" />
           <Stack.Screen name="society/loans" />
         </Stack.Protected>
+        {/* EcoCash Business (a linked agent or merchant opened from the mini app): its home must come before the shared
+            screens below, or opening a business falls back to Pay merchant instead of the business home. */}
+        <Stack.Protected guard={signedIn && mode === 'business'}>
+          <Stack.Screen name="biz" />
+          <Stack.Screen name="biz-profile" />
+          <Stack.Screen name="biz-action/[kind]" />
+          <Stack.Screen name="receive" />
+          <Stack.Screen name="my-qr" />
+        </Stack.Protected>
         {/* Airtime and bundles (portal services), paying a merchant or agent, cash out and the bank: customers, and
             merchants and agents from their takings or float. */}
         <Stack.Protected guard={signedIn && (mode === 'customer' || mode === 'business')}>
@@ -127,13 +136,6 @@ function Navigator({ signedIn, onboarded, mode }: { signedIn: boolean; onboarded
           <Stack.Screen name="bank" />
           <Stack.Screen name="cashout" />
           <Stack.Screen name="service/[id]" />
-        </Stack.Protected>
-        <Stack.Protected guard={signedIn && mode === 'business'}>
-          <Stack.Screen name="biz" />
-          <Stack.Screen name="biz-profile" />
-          <Stack.Screen name="biz-action/[kind]" />
-          <Stack.Screen name="receive" />
-          <Stack.Screen name="my-qr" />
         </Stack.Protected>
         {/* Cardless ATM cash: customers, and agents and merchants from their float or takings. */}
         <Stack.Protected guard={signedIn && (APP === 'customer' || APP === 'business')}>

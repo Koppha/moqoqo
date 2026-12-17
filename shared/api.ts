@@ -2174,7 +2174,8 @@ export interface AppConfig {
   minVersion: { customer: string | null; business: string | null; ecosure: string | null; society: string | null }
   serverTime: string
   /** Uploaded in the portal (Branding). Paths on this server, e.g. /v1/assets/<id>; null = the built-in one. */
-  branding: { logo: string | null; miniAppIcons: MiniAppIconPaths }
+  /** miniAppNew: portal's "New until" per mini app: a date (YYYY-MM-DD, last day shown, Lesotho time) or 'off'; absent = the app's own default. */
+  branding: { logo: string | null; miniAppIcons: MiniAppIconPaths; miniAppNew?: MiniAppNewUntil }
   /** Phones the apps refuse to run on (portal: Settings › Device security). */
   deviceSecurity: DeviceSecurity
   /** USSD fallback when the app has no internet (portal: Settings › USSD fallback). The apps keep the last copy. */
@@ -2526,7 +2527,7 @@ export const SCORE_FEATURE_INFO: Record<ScoreFeature, { title: string; max: numb
   unusual_context: { title: 'Phone or place unlike the bound phone’s usual', max: 40 },
 }
 /** A reason behind a decision: a score feature (with its points) or a surveillance scenario (0 points). */
-export interface ScoreReason { feature: ScoreFeature | SurveillanceKey | FloatReasonKey; points: number; detail: string }
+export interface ScoreReason { feature: ScoreFeature | SurveillanceKey | FloatReasonKey | AppMigrationReasonKey; points: number; detail: string }
 
 // ---------- AI governance and model risk management (portal: AI governance) ----------
 //
@@ -2535,7 +2536,7 @@ export interface ScoreReason { feature: ScoreFeature | SurveillanceKey | FloatRe
 // safely; "active" acts. Every decision is logged with its reasons and joined to the human review outcome, which
 // measures how often each model is right.
 
-export type AiModelKey = 'fraud_score' | 'aml_surveillance' | 'case_summary' | 'claim_check' | 'lapse_prevention' | 'loan_score' | 'float_optimizer' | 'assistant'
+export type AiModelKey = 'fraud_score' | 'aml_surveillance' | 'case_summary' | 'claim_check' | 'lapse_prevention' | 'loan_score' | 'float_optimizer' | 'app_migration' | 'assistant'
 export type AiModelMode = 'off' | 'shadow' | 'active'
 export type AiOutcome = 'allow' | 'flag' | 'block' | 'info'
 export interface AiParamInfo { label: string; hint?: string; min: number; max: number; step?: number }
@@ -2663,9 +2664,34 @@ export const AI_MODEL_INFO: Record<AiModelKey, AiModelInfo> = {
       sweepMinutes: { label: 'Check every (minutes)', min: 5, max: 1440 },
     },
   },
+  app_migration: {
+    title: 'USSD to EcoCash App migration',
+    kind: 'scoring',
+    purpose: 'Builds a persona for each customer who uses USSD (USSD use, wallet activity, cash-in and cash-out, phone type, app use), scores how likely they are to switch to the EcoCash App (High, Medium, Low), and when they use USSD, receive money or run low, suggests doing it in the app with the portal\'s offer (cashback, no fee or free data) on the channel they respond to best.',
+    decides: 'Only whom to nudge, with which offer, on which channel and when. Rewards are paid automatically when the customer completes the transaction in the app, within each campaign\'s budget and per-customer limit. It never moves a customer\'s money.',
+    humanOversight: 'Every nudge is in the decision log with the persona\'s points and why that offer and channel were chosen. Staff set the offers, budgets and limits in App migration, can run it in shadow first, and a holdout group gets no nudges so the uplift can be measured.',
+    dataUsed: 'The customer\'s USSD sessions reported by EcoCash\'s USSD platform, their own payments of the last weeks (amounts, kinds and times), whether the EcoCash Super App is on their phone and when they last used it, KYC tier, balance, and their notification choices.',
+    limitations: 'Points-based and explainable, but simple. USSD use is only as complete as the USSD platform\'s feed. SMS and push nudges follow the customer\'s "News and offers" choices (off until they opt in), so many nudges are in-app banners only. Weights, offers and limits are placeholders until ETL sets them.',
+    modes: ['off', 'shadow', 'active'],
+    params: {
+      lookbackDays: { label: 'Days of history', min: 7, max: 180 },
+      highAt: { label: 'High propensity at score', min: 1, max: 100 },
+      mediumAt: { label: 'Medium propensity at score', min: 0, max: 100 },
+      nudgeMedium: { label: 'Nudge medium propensity too (1 = yes, 0 = no)', min: 0, max: 1 },
+      holdoutPct: { label: 'Holdout (control group) %', hint: 'These customers are never nudged, to measure the uplift.', min: 0, max: 100 },
+      maxPerWeek: { label: 'Most nudges per customer per week', min: 1, max: 14 },
+      cooldownHours: { label: 'Hours between nudges', min: 1, max: 336 },
+      reminderHours: { label: 'Reminder after (hours) with no action', min: 1, max: 336 },
+      validDays: { label: 'Offer valid for (days)', min: 1, max: 60 },
+      lowBalance: { label: 'Low balance below (M)', min: 0, max: 10000 },
+      moneyInMin: { label: 'Money received trigger from (M)', min: 0, max: 100000 },
+      quietStart: { label: 'No SMS or push from (hour)', hint: 'Lesotho time.', min: 0, max: 23 },
+      quietEnd: { label: 'No SMS or push until (hour)', hint: 'Lesotho time.', min: 0, max: 23 },
+      sweepMinutes: { label: 'Check every (minutes)', min: 5, max: 1440 },
+    },
+  },
   assistant: {
-    title: 'EcoCash Assistant (Claude)',
-    kind: 'llm',
+    title: 'EcoCash Assistant (Claude)',    kind: 'llm',
     purpose: 'Answers customers in their assistant chat and gets payments ready for them.',
     decides: 'Nothing about money: it only prepares cards that open the app\'s own screens, where the customer confirms with their PIN.',
     humanOversight: 'Hands over to a person in EcoCash Support when asked, when money seems lost or taken, or when it can\'t help. Conversations handed over are in Help & support.',
@@ -2825,7 +2851,10 @@ export interface Asset { id: string; kind: AssetKind; path: string; width: numbe
  * The logo reaches the apps at once (AppConfig.branding). The home-screen icon is used by the next app build
  * (`npm run fetch-branding` before building), since phones only change an app's icon with an update.
  */
-export interface Branding { logo: Asset | null; appIcon: Asset | null; miniAppIcons: Partial<Record<MiniAppIconId, Asset>> }
+export interface Branding { logo: Asset | null; appIcon: Asset | null; miniAppIcons: Partial<Record<MiniAppIconId, Asset>>; miniAppNew?: MiniAppNewUntil }
+/** Portal › Branding: how long a mini app's "New" tag shows. A date (YYYY-MM-DD, the last day it shows) or 'off'. */
+export type MiniAppNewUntil = Partial<Record<MiniAppIconId, string>>
+export interface MiniAppNewBody { until: string | null }
 // ---------- Travel eSIM ----------
 // Prepaid data eSIMs for travel (travel.etl.co.ls): pick a destination, a plan, pay from the wallet, install the eSIM
 // from its QR code. Plans come from an eSIM supplier through an adapter (mock until the supplier and its API are confirmed).
@@ -3048,7 +3077,7 @@ export const MINI_APP_ICONS = [
   { id: 'paybill', name: 'Pay bill' },
   { id: 'topup', name: 'Card to wallet' },
   { id: 'bank', name: 'Wallet to bank' },
-  { id: 'remit', name: 'Send abroad' },
+  { id: 'remit', name: 'Remittance' },
   { id: 'atm', name: 'ATM cash' },
   { id: 'cashout', name: 'Cash out' },
   { id: 'airtime', name: 'Buy airtime' },
@@ -4004,35 +4033,159 @@ export interface BundleNodeBody {
 }
 
 // ---------- Rides ----------
-// Ride hailing (ETL BRS v1.1). The passenger offers a fare; nearby approved drivers accept or decline. EcoCash only:
-// the fare is held when the ride is requested and released to the driver (less ETL's commission) when it's complete.
+// Ride hailing that works like the big ride apps: ride types (Express, Comfort, XL, Women drivers), a fixed upfront price
+// with automatic matching to the nearest suitable driver (15 s to accept, then the next one), or the passenger's own
+// offer to every nearby driver. The passenger pays AT THE END of the trip: EcoCash wallet taken automatically (PIN once
+// at booking as consent), EcoCash wallet with the PIN at the end, or cash to the driver. Short of money at the end: the
+// driver is paid anyway and the passenger owes it (no new rides until paid). Safety: share-trip link, SOS, alerts.
 
-export type RideStatus = 'requested' | 'accepted' | 'arrived' | 'in_trip' | 'completed' | 'cancelled' | 'expired'
+export type RideStatus = 'scheduled' | 'requested' | 'accepted' | 'arrived' | 'in_trip' | 'completed' | 'cancelled' | 'expired'
 export type RideDriverStatus = 'pending' | 'approved' | 'rejected' | 'suspended'
+export const RIDE_TYPES = ['express', 'comfort', 'xl', 'women'] as const
+export type RideType = (typeof RIDE_TYPES)[number]
+/** fixed: EcoCash's upfront price, auto-matched. offer: the passenger's own fare, sent to every nearby driver. */
+export type RidePricing = 'fixed' | 'offer'
+export const RIDE_PAY_METHODS = ['wallet_auto', 'wallet_pin', 'cash'] as const
+/** wallet_auto: taken when the trip ends (PIN at booking). wallet_pin: PIN on the phone at the end. cash: to the driver. */
+export type RidePayMethod = (typeof RIDE_PAY_METHODS)[number]
+/** none: not finished. pending: being taken. awaiting_pin: waiting for the passenger's PIN. debt: driver paid, passenger owes. */
+export type RidePaymentStatus = 'none' | 'pending' | 'paid' | 'awaiting_pin' | 'cash' | 'debt' | 'refunded'
 export interface RidePoint { lat: number; lng: number }
 export interface RidePlace extends RidePoint { name: string }
 /** A popular place passengers can pick (portal-managed). */
 export interface RidePopularPlace extends RidePlace { id: string }
 
+/** One ride type's price and rules (Portal › Rides › Settings). */
+export interface RideTypeSettings {
+  id: RideType
+  name: string
+  description: string
+  enabled: boolean
+  /** Upfront price = (base + perKm × km + perMinute × minutes) × busy-time multiplier, never below minFare. */
+  base: number
+  perKm: number
+  perMinute: number
+  minFare: number
+  /** Vehicle must have at least this many passenger seats, and be this year or newer (0 = any). */
+  seats: number
+  minYear: number
+}
+/** Busy times: prices go up by `multiplier` (capped at busyMaxMultiplier). days: 0 = Sunday … 6 = Saturday. */
+export interface RideBusyRule { id: string; label: string; days: number[]; startHour: number; endHour: number; multiplier: number }
+
 /** Portal › Rides › Settings. Placeholders until ETL confirms. */
 export interface RideSettings {
   enabled: boolean
-  /** Minimum fare by day (06:00–20:59) and by night (21:00–05:59), Lesotho time. */
+  /** Minimum fare for every trip by day and by night (Lesotho time), on top of each type's own minimum. */
   dayMinFare: number
   nightMinFare: number
-  /** Night runs from nightStartHour (21) to nightEndHour (6), Lesotho time. */
   nightStartHour: number
   nightEndHour: number
-  /** ETL's commission on each completed trip. The BRS says 15% in §4 and 5% in §5–7: 5% until ETL confirms. */
+  /** ETL's commission on each completed fare (not on tips or cancellation fees). The BRS says 15% in §4 and 5% in §5–7. */
   commissionPercent: number
-  /** Requests go to online drivers within this distance of the pickup. */
+  types: RideTypeSettings[]
+  /** Let passengers offer their own fare instead of the upfront price. */
+  offerFareEnabled: boolean
+  busyEnabled: boolean
+  busyMaxMultiplier: number
+  busyRules: RideBusyRule[]
+  /** Matching: first ask drivers within radiusKm; after roundsBeforeWiden drivers say no, look wider (up to maxRadiusKm). */
   radiusKm: number
-  /** A request no driver accepts within this many minutes expires; the fare goes back. */
+  maxRadiusKm: number
+  acceptSeconds: number
+  roundsBeforeWiden: number
+  /** A request nobody accepts within this many minutes expires (nothing was paid). */
   offerMinutes: number
-  /** The suggested fare shown to passengers: base + per km (they can offer more or less, down to the minimum). */
-  suggestedBase: number
-  suggestedPerKm: number
+  /** Waiting at the pickup: free for waitingGraceMinutes, then waitingPerMinute a minute. Each extra stop costs stopFee. */
+  waitingGraceMinutes: number
+  waitingPerMinute: number
+  stopFee: number
+  maxStops: number
+  /** Cancelling after a driver accepted: free for cancelGraceMinutes, then cancelFee, paid to the driver. */
+  cancelGraceMinutes: number
+  cancelFee: number
+  /** "PIN at the end": how long the passenger has to confirm before it counts as owed. */
+  payAtEndMinutes: number
+  /** Commission a driver may owe from cash trips before they can't go online. */
+  driverDebtLimit: number
+  /** Scheduled rides: matching starts this many minutes before; booked at most this many days ahead. */
+  scheduleLeadMinutes: number
+  scheduleMaxDays: number
+  /** Trip watch: alert when the car is this far off the straight route, or stands still this long during the trip. */
+  deviationKm: number
+  longStopMinutes: number
+  tipMax: number
   places: RidePopularPlace[]
+  /**
+   * Typed place search beyond EcoCash's own lists: the server asks a geocoder (Nominatim by default, Lesotho only,
+   * rate-limited and cached). Off by default. Only the search text and a rough location are sent, never who is asking.
+   */
+  geocodeEnabled: boolean
+  geocodeProvider: 'nominatim'
+  geocodeUrl: string
+  /** What drivers must give at registration (portal-managed, no app update needed). */
+  driverItems: RideDriverItemDef[]
+  /** Drivers already approved get this many days to give a newly required item (or replace a rejected one) before they can't go online. */
+  newItemGraceDays: number
+  /** Remind drivers this many days before a document expires. */
+  expiryReminderDays: number
+}
+
+export type RideDriverItemType = 'photo' | 'document' | 'text' | 'number' | 'date' | 'select'
+/** One thing a driver must give: a photo, document, or a value. */
+export interface RideDriverItemDef {
+  key: string
+  label: { en: string; st: string }
+  type: RideDriverItemType
+  /** For 'select'. */
+  options?: string[]
+  required: boolean
+  help?: { en: string; st: string }
+  /** Only for drivers of these ride types (empty = everyone). */
+  types: RideType[]
+  /** A document with an expiry date (licence, disc, insurance, PrDP): the date is asked for and tracked. */
+  expires: boolean
+  /** When it became required (set by the server): the grace period for drivers already approved starts here. */
+  requiredSince?: string
+}
+/** What a driver gave for one item. */
+export interface RideDriverItemValue { key: string; value?: string; uploadId?: string; expiresOn?: string }
+export type RideDriverItemStatus = 'submitted' | 'approved' | 'rejected'
+/** Something the driver still has to give or replace. */
+export interface RideDriverItemNeeded {
+  key: string
+  label: { en: string; st: string }
+  why: 'missing' | 'rejected' | 'expired' | 'expiring'
+  note?: string
+  /** After this, they can't go online (absent = blocking now, or only a reminder for 'expiring'). */
+  dueBy?: string
+  blocking: boolean
+}
+export interface AdminRideDriverItem {
+  key: string
+  label: string
+  type: RideDriverItemType
+  required: boolean
+  value?: string
+  hasFile: boolean
+  expiresOn?: string
+  expired: boolean
+  status: RideDriverItemStatus | 'missing'
+  note?: string
+  submittedAt?: string
+}
+/** GET /v1/rides/places/search?q=&lat=&lng= → RidePlaceSearch */
+export interface RidePlaceSuggestion extends RidePlace {
+  /** saved: Home/Work. recent: past drop-offs. popular: portal list. map: agents, merchants, ATMs. search: the geocoder. */
+  source: 'saved' | 'recent' | 'popular' | 'map' | 'search'
+  detail?: string
+}
+export interface RidePlaceSearch {
+  items: RidePlaceSuggestion[]
+  /** True when the geocoder was asked (switched on, and the text was long enough). */
+  searched: boolean
+  /** The geocoder didn't answer: only EcoCash's own places are shown. */
+  searchFailed?: boolean
 }
 
 export interface RideVehicle { make: string; model: string; colour: string; plate: string; year: number }
@@ -4044,6 +4197,8 @@ export interface RideDriverCard {
   rating: number | null
   trips: number
   vehicle: RideVehicle
+  /** The car's front photo (with the plate), so the passenger recognises it. Authenticated: GET it with the session. Never the driver's documents. */
+  carPhoto?: string
   position?: RidePoint
   /** Minutes until the driver reaches the pickup (estimate). */
   etaMinutes?: number
@@ -4057,15 +4212,39 @@ export interface Ride {
   /** Who is looking: the passenger or the driver of this ride. */
   as: 'passenger' | 'driver'
   status: RideStatus
+  rideType: RideType
+  pricing: RidePricing
+  payMethod: RidePayMethod
+  paymentStatus: RidePaymentStatus
   pickup: RidePlace
   drop: RidePlace
+  stops: RidePlace[]
+  /** Booked for someone else: their name (the booker passes on the code). */
+  riderName?: string
+  scheduledFor?: string
   distanceKm: number
+  durationMin?: number
+  /** The upfront price, or the passenger's offer. */
   fare: number
+  surge: number
   night: boolean
-  /** Driver's share once complete (fare − ETL's commission). Driver view only. */
+  /** Extra stops and waiting beyond the free minutes (known when the trip ends). */
+  stopsFee: number
+  waiting: number
+  /** What the trip costs: fare + stops (+ waiting once finished). */
+  total: number
+  tip: number
+  cancelFee: number
+  refunded: number
+  /** Driver's share once complete (total − ETL's commission, plus tip). Driver view only. */
   payout?: number
+  commission?: number
   /** The passenger's 4-digit ride code (passenger view only, until the trip starts). */
   code?: string
+  /** PIN at the end: confirm before this time. */
+  payDueAt?: string
+  /** Share-trip link path (passenger only): open it on the API address. */
+  sharePath?: string
   expiresAt: string
   createdAt: string
   completedAt?: string
@@ -4076,8 +4255,13 @@ export interface Ride {
   /** Stars this viewer gave (after the trip). */
   myStars?: number
   canRate: boolean
+  canTip: boolean
+  /** Cancelling now costs this much (passenger view; 0 = free). */
+  cancelCostNow?: number
 }
 
+export interface RideTypeOption { id: RideType; name: string; description: string; seats: number }
+export interface RideDebt { id: string; rideId: string; rideReference: string; amount: number; reason: string; createdAt: string }
 export interface RideHome {
   enabled: boolean
   /** The minimum fare right now, and whether night rates apply. */
@@ -4088,34 +4272,94 @@ export interface RideHome {
   nightStartHour: number
   nightEndHour: number
   places: RidePopularPlace[]
+  saved: { home?: RidePlace; work?: RidePlace }
+  recentPlaces: RidePlace[]
+  types: RideTypeOption[]
+  offerFareEnabled: boolean
+  maxStops: number
+  scheduleLeadMinutes: number
+  scheduleMaxDays: number
+  cancelGraceMinutes: number
+  cancelFee: number
+  waitingGraceMinutes: number
+  waitingPerMinute: number
+  tipMax: number
+  /** "PIN at the end": minutes to pay after the trip. */
+  payAtEndMinutes: number
   current: Ride | null
+  upcoming: Ride[]
   recent: Ride[]
+  debts: RideDebt[]
+  trustedContact: { name: string; msisdn: string } | null
   /** The viewer's driver application, if any. */
   driverStatus: RideDriverStatus | null
 }
 
-/** POST /v1/rides/quote { pickup, drop } → RideQuote */
+/** POST /v1/rides/quote { pickup, drop, stops?, at? } → RideQuote */
+export interface RideQuoteOption extends RideTypeOption {
+  price: number
+  /** Minutes until the nearest suitable driver could reach the pickup; null = none online. */
+  etaMinutes: number | null
+  drivers: number
+}
 export interface RideQuote {
   distanceKm: number
-  suggestedFare: number
+  durationMin: number
   minFare: number
   night: boolean
+  surge: number
+  stopsFee: number
+  options: RideQuoteOption[]
+  /** For "offer your fare": a fair starting offer. */
+  suggestedFare: number
   /** Online drivers near the pickup (positions rounded for privacy): the live availability map. */
   drivers: RidePoint[]
 }
 
-/** POST /v1/rides → Ride (201). The fare is held from the wallet (PIN). */
-export interface RideRequestBody { pickup: RidePlace; drop: RidePlace; fare: number; pin: string; clientId: string }
+/** POST /v1/rides → Ride (201). Nothing is paid now; wallet_auto needs the PIN as consent. */
+export interface RideRequestBody {
+  pickup: RidePlace
+  drop: RidePlace
+  stops?: RidePlace[]
+  rideType: RideType
+  pricing: RidePricing
+  /** Only for pricing 'offer'. */
+  fare?: number
+  payMethod: RidePayMethod
+  pin?: string
+  riderName?: string
+  scheduledFor?: string
+  clientId: string
+}
 export const RIDE_REPORT_REASONS = ['unsafe_driving', 'harassment', 'asked_for_cash', 'overcharging', 'no_show', 'lost_item', 'other'] as const
 export type RideReportReason = (typeof RIDE_REPORT_REASONS)[number]
+export interface RideMessage { id: string; mine: boolean; text: string; createdAt: string }
+/** The share-trip page (no login, no phone numbers). */
+export interface RideShareView {
+  reference: string
+  status: RideStatus
+  pickup: RidePlace
+  drop: RidePlace
+  stops: RidePlace[]
+  driver?: { name: string; vehicle: RideVehicle; position?: RidePoint; etaMinutes?: number }
+  updatedAt: string
+}
 
 export interface RideDriver {
   status: RideDriverStatus
   online: boolean
   licenceNumber: string
   vehicle: RideVehicle
+  gender?: 'female' | 'male'
+  seats: number
+  wantedTypes: RideType[]
+  /** Types EcoCash approved: only these trips are offered. */
+  types: RideType[]
   rating: number | null
   trips: number
+  /** Commission owed from cash trips (paid from the wallet when possible). */
+  commissionOwed: number
+  destination?: RidePlace & { until: string }
   /** Why ETL rejected or suspended the application. */
   note?: string
   createdAt: string
@@ -4125,25 +4369,34 @@ export interface RideDriverBody {
   dateOfBirth: string // YYYY-MM-DD; drivers must be 21+
   licenceNumber: string
   vehicle: RideVehicle
-  /** Upload ids from POST /v1/ecosure/uploads (the shared document upload). */
-  licenceUploadId: string
-  discUploadId: string
+  gender: 'female' | 'male'
+  seats: number
+  wantedTypes: RideType[]
+  /** The portal's driver items (photos, documents, values). Uploads come from POST /v1/ecosure/uploads (owner-checked). */
+  items: RideDriverItemValue[]
 }
 /** A request an online driver can accept. */
 export interface RideOffer {
   id: string
   reference: string
+  rideType: RideType
+  pricing: RidePricing
+  payMethod: RidePayMethod
   pickup: RidePlace
   drop: RidePlace
+  stops: number
   distanceKm: number
   /** How far the driver is from the pickup. */
   toPickupKm: number
   fare: number
   payout: number
   passenger: RidePassengerCard
+  riderName?: string
   expiresAt: string
+  /** Fixed price: this driver alone is asked until then (the 15 s countdown). */
+  acceptBy?: string
 }
-export interface RideEarnings { today: number; week: number; month: number; tripsToday: number; tripsWeek: number; tripsMonth: number }
+export interface RideEarnings { today: number; week: number; month: number; tripsToday: number; tripsWeek: number; tripsMonth: number; tipsWeek: number }
 /** GET /v1/rides/driver */
 export interface RideDriverHome {
   driver: RideDriver | null
@@ -4151,6 +4404,14 @@ export interface RideDriverHome {
   current: Ride | null
   recent: Ride[]
   commissionPercent: number
+  debtLimit: number
+  /** False while commission owed is over the limit, or a required item is overdue. */
+  canGoOnline: boolean
+  acceptSeconds: number
+  /** Items to give or replace (newly required, rejected, expired or expiring soon). */
+  needed: RideDriverItemNeeded[]
+  /** The portal's item list, for the register / update screen. */
+  itemDefs: RideDriverItemDef[]
 }
 
 // Portal
@@ -4163,20 +4424,29 @@ export interface AdminRideDriver extends RideDriver {
   hasLicencePhoto: boolean
   hasDiscPhoto: boolean
   located?: RidePoint & { at: string }
+  items: AdminRideDriverItem[]
 }
 export interface AdminRide {
   id: string
   reference: string
   status: RideStatus
+  rideType: RideType
+  pricing: RidePricing
+  payMethod: RidePayMethod
+  paymentStatus: RidePaymentStatus
   passengerName: string
   driverName?: string
   pickup: RidePlace
   drop: RidePlace
   distanceKm: number
   fare: number
+  total: number
+  tip: number
   commission: number
+  refunded: number
   night: boolean
   createdAt: string
+  scheduledFor?: string
   completedAt?: string
   cancelledBy?: string
   cancelReason?: string
@@ -4195,6 +4465,37 @@ export interface AdminRideReport {
   resolution?: string
   createdAt: string
 }
+export interface AdminRideAlert {
+  id: string
+  rideId: string
+  rideReference: string
+  rideStatus: RideStatus
+  kind: 'sos' | 'deviation' | 'long_stop'
+  raisedBy?: string
+  role?: 'passenger' | 'driver'
+  position?: RidePoint
+  passengerName: string
+  passengerMsisdn: string
+  driverName?: string
+  driverMsisdn?: string
+  plate?: string
+  status: 'open' | 'closed'
+  resolution?: string
+  createdAt: string
+}
+export interface AdminRideDebt {
+  id: string
+  rideId: string
+  rideReference: string
+  userName: string
+  msisdn: string
+  amount: number
+  reason: string
+  status: 'open' | 'paid' | 'waived'
+  note?: string
+  createdAt: string
+  closedAt?: string
+}
 export interface RideSummary {
   tripsToday: number
   tripsWeek: number
@@ -4207,10 +4508,14 @@ export interface RideSummary {
   pendingDrivers: number
   openRequests: number
   activeTrips: number
+  scheduled: number
   openReports: number
+  openAlerts: number
+  openDebts: number
+  owedByPassengers: number
+  commissionOwedByDrivers: number
   topRoutes: { from: string; to: string; trips: number; fares: number }[]
 }
-
 // ---------- Food delivery ----------
 // Restaurants (Meituan-style). The customer orders and pays with the PIN; the total is held. The restaurant accepts
 // and cooks; a Rides driver who takes deliveries brings it and finishes with the customer's 4-digit code. Then the
@@ -4239,8 +4544,16 @@ export interface FoodSettings {
   courierRadiusKm: number
   /** Ask again (wider) when no courier took it after this many minutes. */
   offerMinutes: number
+  /** Cash on delivery: the courier collects the total at the door; nothing is held. Placeholder limits. */
+  cashEnabled: boolean
+  /** Largest order total that can be paid in cash. */
+  maxCashOrder: number
+  /** A customer who has never had an order delivered may place at most this many cash orders a day. */
+  newCustomerCashPerDay: number
   cuisines: { id: string; name: string }[]
 }
+/** ecocash: the total is held at order. cash: the courier collects it at the door (cash on delivery). */
+export type FoodPayMethod = 'ecocash' | 'cash'
 
 export interface FoodExtra { id: string; name: string; price: number }
 export interface FoodItem {
@@ -4299,6 +4612,8 @@ export interface FoodHome {
   /** The customer's orders still on the way. */
   current: FoodOrder[]
   serviceFee: number
+  cashEnabled: boolean
+  maxCashOrder: number
 }
 
 export interface FoodCartLine { itemId: string; qty: number; extras?: string[] }
@@ -4316,7 +4631,8 @@ export interface FoodQuote {
   /** Why it can't be ordered right now (closed, too far, below the minimum…), if so. */
   problem?: string
 }
-export interface FoodOrderBody { restaurantId: string; items: FoodCartLine[]; drop: RidePlace; note?: string; pin: string; clientId: string }
+/** payMethod 'ecocash' (default) needs the PIN; 'cash' holds nothing. */
+export interface FoodOrderBody { restaurantId: string; items: FoodCartLine[]; drop: RidePlace; note?: string; payMethod?: FoodPayMethod; pin?: string; clientId: string }
 
 export interface FoodCourierCard { name: string; vehicle: string; plate: string; position?: RidePoint }
 
@@ -4326,6 +4642,7 @@ export interface FoodOrder {
   /** Who is looking. */
   as: 'customer' | 'restaurant' | 'courier'
   status: FoodOrderStatus
+  payMethod: FoodPayMethod
   restaurant: { id: string; name: string; address: string; lat: number; lng: number; photo?: string }
   lines: FoodOrderLine[]
   subtotal: number
@@ -4342,6 +4659,8 @@ export interface FoodOrder {
   courier?: FoodCourierCard
   /** Restaurant view: what it gets (subtotal − commission). Courier view: the delivery fee. */
   payout?: number
+  /** Cash orders, courier view: collect this at the door; food + service fee then comes from the courier's wallet. */
+  cashToCollect?: number
   acceptBy: string
   etaMinutes?: number
   createdAt: string
@@ -4365,8 +4684,12 @@ export interface FoodOffer {
   fee: number
   status: FoodOrderStatus
   items: number
+  payMethod: FoodPayMethod
+  /** Cash orders: what to collect at the door. */
+  cashToCollect?: number
 }
-export interface FoodCourierHome { approved: boolean; delivers: boolean; online: boolean; current: FoodOrder | null; recent: FoodOrder[]; earnedToday: number }
+/** cashOwed: what the courier owes EcoCash from cash orders and cash rides (one balance with Rides; over debtLimit = can't go online). */
+export interface FoodCourierHome { approved: boolean; delivers: boolean; online: boolean; current: FoodOrder | null; recent: FoodOrder[]; earnedToday: number; cashOwed: number; debtLimit: number }
 
 export interface FoodKitchen { restaurants: FoodKitchenRestaurant[]; active: FoodOrder[]; recent: FoodOrder[]; cuisines: { id: string; name: string }[] }
 export interface FoodRestaurantBody {
@@ -4391,6 +4714,7 @@ export interface AdminFoodOrder {
   id: string
   reference: string
   status: FoodOrderStatus
+  payMethod: FoodPayMethod
   restaurantName: string
   customerName: string
   courierName?: string
@@ -4515,3 +4839,132 @@ export interface FloatAgentSettingsBody { minFloat: number | null; alertsEnabled
 /** GET /admin/v1/float/settings → FloatSettings. PUT FloatSettingsBody → FloatSettings (a new model version, audited). Labels: AI_MODEL_INFO.float_optimizer.params. */
 export interface FloatSettings { mode: AiModelMode; version: number; params: Record<string, number> }
 export interface FloatSettingsBody { mode: AiModelMode; params: Record<string, number>; note: string }
+
+// ---------- USSD → EcoCash App migration (portal: App migration) ----------
+//
+// Customers who use USSD get a persona and an explainable app-propensity score (AI governance "app_migration").
+// When they use USSD (reported by EcoCash's USSD platform: POST /v1/hooks/ussd-events), receive money or run low,
+// the next best action ("pay LEC in the app and get 5% cashback") goes out on the next best channel (in-app banner,
+// push or SMS, following their notification choices and quiet hours). No action: a reminder, then another service.
+// Completing it in the app pays the reward once (campaign budget and per-customer limit). A holdout group gets no
+// nudges, to measure the uplift. Offers and limits are placeholders until ETL confirms them.
+
+export type UssdCategory = 'send' | 'bill' | 'merchant' | 'airtime' | 'cashout' | 'cashin' | 'balance' | 'other'
+export const USSD_CATEGORIES: UssdCategory[] = ['send', 'bill', 'merchant', 'airtime', 'cashout', 'cashin', 'balance', 'other']
+export type MigrationCategory = 'any' | 'send' | 'bill' | 'merchant' | 'airtime' | 'cashout' | 'topup'
+export const MIGRATION_CATEGORIES: MigrationCategory[] = ['any', 'send', 'bill', 'merchant', 'airtime', 'cashout', 'topup']
+export type PropensityBand = 'high' | 'medium' | 'low'
+export type NudgeChannel = 'inapp' | 'push' | 'sms'
+export type NudgeTrigger = 'ussd' | 'money_in' | 'low_balance' | 'reminder' | 'manual'
+export type NudgeStage = 'offer' | 'reminder' | 'alternative'
+export type NudgeStatus = 'open' | 'converted' | 'expired' | 'replaced'
+export type CampaignOffer = 'cashback' | 'fee_waiver' | 'bundle' | 'none'
+export type AppRewardStatus = 'paid' | 'pending' | 'delivered' | 'failed' | 'no_budget' | 'limit'
+export type AppMigrationReasonKey =
+  | 'mig_device' | 'mig_recent_use' | 'mig_app_activity' | 'mig_app_payments' | 'mig_ussd_use' | 'mig_value' | 'mig_cash' | 'mig_kyc'
+  | 'mig_action' | 'mig_channel'
+
+export interface PersonaFeatures {
+  ussdCount: number
+  /** Maloti. */
+  ussdValue: number
+  categories: Partial<Record<UssdCategory, number>>
+  topCategory: UssdCategory | null
+  topBiller: string | null
+  /** Their latest USSD amount for the top category (M). */
+  typicalAmount: number | null
+  appPayments: number
+  appValue: number
+  cashIns: number
+  cashOuts: number
+  smartphone: boolean
+  platform: 'android' | 'ios' | null
+  pushToken: boolean
+  lastAppUseDays: number | null
+  appEvents: number
+  kycTier: number
+  balance: number
+}
+export interface AppPersona {
+  user: PublicUser
+  score: number
+  band: PropensityBand
+  holdout: boolean
+  features: PersonaFeatures
+  reasons: ScoreReason[]
+  computedAt: string
+}
+export interface AppCampaign {
+  id: string
+  name: string
+  enabled: boolean
+  category: MigrationCategory
+  offer: CampaignOffer
+  /** Fixed cashback (M); or a percentage of the payment up to cashbackMax. */
+  cashback: number
+  cashbackPct: number
+  cashbackMax: number
+  bundleCode: string | null
+  bundleLabel: string | null
+  bundleValue: number
+  minAmount: number
+  budget: number
+  spent: number
+  /** Most rewards one customer can get from this campaign. */
+  perCustomer: number
+  startsAt: string
+  endsAt: string | null
+  nudges: number
+  conversions: number
+}
+/** POST /admin/v1/app-migration/campaigns, PUT …/:id → AppCampaign (audited). */
+export type AppCampaignBody = Omit<AppCampaign, 'id' | 'spent' | 'nudges' | 'conversions'>
+export interface AppNudge {
+  id: string
+  user: PublicUser | null
+  campaign: { id: string; name: string } | null
+  trigger: NudgeTrigger
+  stage: NudgeStage
+  category: string
+  channel: NudgeChannel
+  title: string
+  body: string
+  shadow: boolean
+  status: NudgeStatus
+  score: number | null
+  band: PropensityBand | null
+  openedAt: string | null
+  expiresAt: string
+  convertedAt: string | null
+  reward: { offer: CampaignOffer; amount: number; status: AppRewardStatus } | null
+  createdAt: string
+}
+export interface UssdEvent { id: string; category: UssdCategory; biller: string | null; amount: number; at: string; source: 'gateway' | 'portal' }
+/** GET /admin/v1/app-migration/summary */
+export interface AppMigrationSummary {
+  mode: AiModelMode
+  version: number
+  customers: { total: number; ussdUsers: number; holdout: number; byBand: Record<PropensityBand, number> }
+  /** Last 30 days. */
+  nudges: { total: number; shadow: number; opened: number; converted: number; conversionRate: number | null; byChannel: Record<NudgeChannel, number>; byStage: Record<NudgeStage, number> }
+  /** USSD users who paid in the app in the last 30 days: nudged vs holdout. */
+  uplift: { treated: { customers: number; inApp: number; rate: number | null }; holdout: { customers: number; inApp: number; rate: number | null }; points: number | null }
+  /** Last 8 weeks, oldest first: payments in the apps vs USSD transactions. */
+  adoption: { week: string; app: number; ussd: number; appShare: number | null }[]
+  activeWallets: number
+  activeAppUsers: number
+  rewards: { count: number; spent: number; budget: number }
+  campaigns: AppCampaign[]
+}
+/** GET /admin/v1/app-migration/customers?band=&query=&page= → Page<AppPersona> (counts band:*). GET …/customers/:id → AppMigrationCustomer. */
+export interface AppMigrationCustomer { persona: AppPersona; nudges: AppNudge[]; ussd: UssdEvent[] }
+/** GET /admin/v1/app-migration/settings. PUT AppMigrationSettingsBody → a new AI governance version (audited). Labels: AI_MODEL_INFO.app_migration.params. */
+export interface AppMigrationSettings { mode: AiModelMode; version: number; params: Record<string, number>; linkBase: string }
+export interface AppMigrationSettingsBody { mode: AiModelMode; params: Record<string, number>; note: string; linkBase: string }
+/**
+ * One USSD session or transaction. POST /v1/hooks/ussd-events (EcoCash's USSD platform, header x-ussd-token) with
+ * { events: UssdEventBody[] }; POST /admin/v1/app-migration/ussd-events UssdEventBody (staff, to try it).
+ */
+export interface UssdEventBody { msisdn: string; category: UssdCategory; biller?: string | null; amount?: number; at?: string; externalId?: string }
+/** GET /v1/app-migration/reward?tx=<transaction id> → the reward this payment earned, for the success message. */
+export interface AppRewardNote { reward: { offer: CampaignOffer; amount: number; label: string; status: AppRewardStatus } | null }

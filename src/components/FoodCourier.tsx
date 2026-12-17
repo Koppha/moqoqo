@@ -79,6 +79,7 @@ export function FoodCourier({ online, rideBusy }: { online: boolean; rideBusy: b
         </View>
         <Switch value={delivers} onValueChange={toggle} disabled={busy} trackColor={{ true: colors.success, false: colors.border }} thumbColor="#fff" accessibilityLabel={f.deliveries} />
       </Card>
+      {home.cashOwed > 0 ? <Text style={[s.small, home.cashOwed > home.debtLimit && { color: colors.danger }]}>{f.cashOwed(fmt(home.cashOwed), fmt(home.debtLimit))}</Text> : null}
 
       {current ? (
         <Pressable onPress={() => router.push({ pathname: '/food/order/[id]', params: { id: current.id } })}>
@@ -86,6 +87,7 @@ export function FoodCourier({ online, rideBusy }: { online: boolean; rideBusy: b
             <Text style={s.label}>{f.currentDelivery} · {f.status[current.status]}</Text>
             <Text style={s.route} numberOfLines={1}>{current.restaurant.name} → {current.drop.name}</Text>
             <Text style={s.small}>{current.customerName} · {f.fee(fmt(current.payout ?? 0))}</Text>
+            {current.cashToCollect ? <Text style={s.cash}>{f.collectCash(fmt(current.cashToCollect))}</Text> : null}
           </Card>
         </Pressable>
       ) : online && delivers && !rideBusy ? (
@@ -99,6 +101,7 @@ export function FoodCourier({ online, rideBusy }: { online: boolean; rideBusy: b
               </View>
               <Text style={s.route} numberOfLines={1}>{o.restaurant.name} → {o.drop.name}</Text>
               <Text style={s.small}>{f.toRestaurant(km(o.toRestaurantKm))} · {f.toCustomer(km(o.distanceKm))}</Text>
+              {o.cashToCollect ? <Text style={s.cash}>{f.collectCash(fmt(o.cashToCollect))}</Text> : null}
               <View style={{ flexDirection: 'row', gap: 10 }}>
                 <Button label={f.decline} variant="ghost" onPress={() => decline(o)} style={{ flex: 1, marginTop: 4 }} />
                 <Button label={f.take} onPress={() => take(o)} disabled={busy} style={{ flex: 1, marginTop: 4, backgroundColor: FOOD }} />
@@ -120,4 +123,5 @@ const s = StyleSheet.create({
   fee: { fontSize: 22, fontWeight: '800', color: colors.text },
   route: { fontSize: 15, fontWeight: '700', color: colors.text },
   empty: { color: colors.muted, textAlign: 'center', marginVertical: 12 },
+  cash: { fontSize: 13.5, fontWeight: '800', color: colors.success },
 })

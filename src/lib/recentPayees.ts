@@ -65,3 +65,14 @@ export function useRecentPayees(group: string): RecentPayee[] {
     () => all[group] ?? EMPTY,
   )
 }
+
+/** Every kind at once (Pay bill › Pay last looks across the billers). */
+export function useAllRecentPayees(): Record<string, RecentPayee[]> {
+  return useSyncExternalStore(
+    (l) => { listeners.add(l); return () => { listeners.delete(l) } },
+    () => all,
+  )
+}
+
+/** The newest payment of a kind, outside React (opening a form with it). */
+export const latestPayee = (group: string): RecentPayee | undefined => all[group]?.[0]

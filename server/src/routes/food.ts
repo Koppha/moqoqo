@@ -48,7 +48,7 @@ export async function foodRoutes(app: FastifyInstance, ctx: Ctx) {
   })
   app.get('/v1/food/orders', auth, async (req) => myOrders(ctx, req.user))
   app.post('/v1/food/orders', auth, async (req, reply) => {
-    const b = parse(z.object({ restaurantId: zId, items: zCart, drop: zPlace, note: z.string().max(300).optional(), pin: zPin, clientId: zClientId }), req.body)
+    const b = parse(z.object({ restaurantId: zId, items: zCart, drop: zPlace, note: z.string().max(300).optional(), payMethod: z.enum(['ecocash', 'cash']).optional(), pin: zPin.optional(), clientId: zClientId }), req.body)
     reply.code(201)
     return placeOrder(ctx, req.user, b)
   })
@@ -114,11 +114,12 @@ export async function foodRoutes(app: FastifyInstance, ctx: Ctx) {
       enabled: z.boolean(), commissionPercent: z.number().min(0).max(50), deliveryBase: z.number().min(0).max(1_000), deliveryPerKm: z.number().min(0).max(200),
       serviceFee: z.number().min(0).max(500), acceptMinutes: z.number().int().min(1).max(60), dispatchAt: z.enum(['accepted', 'ready']),
       courierRadiusKm: z.number().min(0.5).max(50), offerMinutes: z.number().int().min(1).max(60),
+      cashEnabled: z.boolean(), maxCashOrder: z.number().min(1).max(100_000), newCustomerCashPerDay: z.number().int().min(0).max(50),
       cuisines: z.array(z.object({ id: z.string().trim().toLowerCase().regex(/^[a-z0-9-]{2,40}$/), name: z.string().trim().min(2).max(60) })).min(1).max(60),
     }), req.body)
     const saved = await setFoodSettings(ctx.db, b)
     await audit(ctx.db, req.admin, 'food.settings', 'food',
-      `commission ${b.commissionPercent}% · delivery M${b.deliveryBase} + M${b.deliveryPerKm}/km · service M${b.serviceFee} · accept ${b.acceptMinutes} min · couriers at ${b.dispatchAt}`)
+      `commission ${b.commissionPercent}% · delivery M${b.deliveryBase} + M${b.deliveryPerKm}/km · service M${b.serviceFee} · accept ${b.acceptMinutes} min · couriers at ${b.dispatchAt} · cash on delivery ${b.cashEnabled ? `on (max M${b.maxCashOrder}, new customers ${b.newCustomerCashPerDay}/day)` : 'off'}`)
     return saved
   })
   app.get('/admin/v1/food/restaurants', admin, async (req) => {

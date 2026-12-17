@@ -12,6 +12,7 @@ import { enableNotifications } from '../lib/notifications'
 import { useAppState } from './AppState'
 import { useDialogs, type Recipient } from './Dialogs'
 import { rememberPayee } from '../lib/recentPayees'
+import { announceReward } from '../lib/appReward'
 
 export const TAXI_MERCHANT = '1042'
 export const TAXI_FARE = 12
@@ -37,6 +38,10 @@ export function useMoqoqo() {
     dispatch({ type: 'balance', balance: res.balance })
     dispatch({ type: 'transaction', transaction: res.transaction })
     if (res.message) dispatch({ type: 'message', message: res.message })
+    // A nudge's offer (USSD → App migration): say what this payment earned.
+    if (res.transaction?.id) {
+      announceReward(res.transaction.id, (r) => toast(r.offer === 'bundle' ? t.appReward.bundle(r.label) : r.offer === 'fee_waiver' ? t.appReward.feeWaiver : t.appReward.cashback(r.label)))
+    }
   }
 
   const others = (chatId: string): PublicUser[] => (state.chats[chatId]?.members ?? []).filter((u) => u.id !== me?.id)

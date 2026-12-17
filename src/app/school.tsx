@@ -1,5 +1,6 @@
+import { CameraView, useCameraPermissions } from 'expo-camera'
 import { router } from 'expo-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
 import type { MoneyResult, PublicUser, School, SchoolsList } from '../../shared/api'
 import { RecentPayees } from '../components/RecentPayees'
@@ -16,8 +17,17 @@ import { colors, radius } from '../theme'
 /**
  * School fees: pick the school (from the portal's list, or type a school's merchant code when the portal allows), enter
  * the reference the school uses (student number…), the amount, and pay with the PIN. It's a merchant payment; the
- * reference travels in its note, so the school sees who the money is for.
+ * reference travels in its note, so the school sees who the money is for. The school can also be picked by scanning
+ * its EcoCash merchant QR (the sticker every merchant prints from My QR: moqoqo://pay?m=<code>).
  */
+
+/** The merchant code in a scanned QR: moqoqo://pay?m=<code>, or a bare merchant code. */
+function merchantCodeFromQr(data: string): string | null {
+  const text = data.trim()
+  const m = /^moqoqo:\/\/pay\?(?:.*&)?m=([^&]+)/.exec(text)
+  const code = m ? decodeURIComponent(m[1]) : text
+  return /^\d{3,10}$/.test(code) ? code : null
+}
 export default function SchoolFees() {
   const t = useT()
   const { state, settled, fail, toast } = useMoqoqo()
@@ -31,6 +41,9 @@ export default function SchoolFees() {
   const [student, setStudent] = useState('')
   const [amount, setAmount] = useState('')
   const [busy, setBusy] = useState(false)
+  const [scanning, setScanning] = useState(false)
+  const [permission, requestPermission] = useCameraPermissions()
+  const scanned = useRef(false)
 
   useEffect(() => {
     api<SchoolsList>('/v1/schools').then(setList, (e) => { setList({ schools: [], allowOtherMerchants: false }); fail(e) })
@@ -44,10 +57,10 @@ export default function SchoolFees() {
   }
 
   /** A school that isn't listed: its merchant code. */
-  const findCode = async () => {
+  const findCode = async (typed = code) => {
     setFinding(true)
     try {
-      const m = await api<PublicUser & { code: string }>(`/v1/merchants/${encodeURIComponent(code.trim())}`)
+      const m = await api<PublicUser & { code: string }>(`/v1/merchants/${encodeURIComponent(typed.trim())}`)
       pick({ code: m.code, name: m.businessName ?? m.name, referenceLabel: t.school.reference, enabled: true })
     } catch (e) {
       if (e instanceof ApiFailure && e.code === 'NOT_FOUND') toast(t.school.notFound)
@@ -55,6 +68,25 @@ export default function SchoolFees() {
     } finally {
       setFinding(false)
     }
+  }
+
+  const openScanner = async () => {
+    if (!permission?.granted && !(await requestPermission()).granted) return
+    scanned.current = false
+    setScanning(true)
+  }
+
+  /** A listed school opens straight away; another merchant only when the portal allows other schools. */
+  const onScan = ({ data }: { data: string }) => {
+    if (scanned.current) return
+    const found = merchantCodeFromQr(data)
+    if (!found) return toast(t.school.notSchoolQr)
+    scanned.current = true
+    setScanning(false)
+    const known = list?.schools.find((x) => x.code === found)
+    if (known) return pick(known)
+    if (list?.allowOtherMerchants) return void findCode(found)
+    toast(t.school.notListed)
   }
 
   const value = Math.round(Number(amount) * 100) / 100
@@ -95,6 +127,18 @@ export default function SchoolFees() {
         {!school ? (
           <>
             <Text style={s.intro}>{t.school.intro}</Text>
+            {scanning ? (
+              <>
+                <View style={s.cameraBox}>
+                  <CameraView style={StyleSheet.absoluteFill} facing="back" barcodeScannerSettings={{ barcodeTypes: ['qr'] }} onBarcodeScanned={onScan} />
+                  <View style={s.frame} pointerEvents="none" />
+                </View>
+                <Text style={[s.hint, { textAlign: 'center', marginTop: 8 }]}>{t.school.scanHint}</Text>
+                <Button label={t.school.closeScan} variant="ghost" onPress={() => setScanning(false)} style={{ marginTop: 6 }} />
+              </>
+            ) : (
+              <Button label={t.school.scan} icon="qr-code-outline" variant="ghost" onPress={openScanner} style={{ marginTop: 10, marginBottom: 6 }} />
+            )}
             <RecentPayees group="school" icon="school-outline" onPick={(p) => {
               const known = list?.schools.find((x) => x.code === p.values?.code)
               const target = known ?? { code: p.values?.code ?? '', name: p.title.split(' · ')[0], referenceLabel: t.school.reference, enabled: true }
@@ -119,11 +163,11 @@ export default function SchoolFees() {
                 {list.allowOtherMerchants && (
                   <>
                     <Text style={s.label}>{t.school.otherCode}</Text>
-                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
                       <TextInput style={[s.input, { flex: 1, marginBottom: 0 }]} value={code} onChangeText={(v) => setCode(v.replace(/[^0-9A-Za-z-]/g, '').slice(0, 20))}
                         keyboardType="number-pad" placeholder={t.school.codePh} placeholderTextColor={colors.muted} accessibilityLabel={t.school.codePh}
                         onSubmitEditing={() => code.trim() && findCode()} />
-                      <Button label={t.school.find} disabled={!code.trim() || finding} onPress={findCode} />
+                      <Button label={t.school.find} disabled={!code.trim() || finding} onPress={() => findCode()} style={s.findBtn} />
                     </View>
                   </>
                 )}
@@ -180,6 +224,10 @@ const s = StyleSheet.create({
   hint: { fontSize: 12.5, color: colors.muted, marginTop: -2 },
   school: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   change: { color: colors.primary, fontWeight: '700', fontSize: 14 },
+  // Same height as the code field beside it, so the two line up.
+  findBtn: { height: 52, minHeight: 52, paddingVertical: 0, paddingHorizontal: 20, marginTop: 0 },
+  cameraBox: { height: 300, borderRadius: radius.lg, overflow: 'hidden', backgroundColor: '#000', alignItems: 'center', justifyContent: 'center', marginTop: 10 },
+  frame: { width: 200, height: 200, borderRadius: 24, borderWidth: 3, borderColor: '#fff' },
   amountBox: { flexDirection: 'row', alignItems: 'center', backgroundColor: colors.surface, borderRadius: radius.md, borderWidth: 1.5, borderColor: colors.border, paddingHorizontal: 14 },
   currency: { fontSize: 22, fontWeight: '800', color: colors.muted, marginRight: 6 },
   amountInput: { flex: 1, fontSize: 22, fontWeight: '800', color: colors.text, paddingVertical: 12 },

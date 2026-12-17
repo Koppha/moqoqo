@@ -31,6 +31,7 @@ import { RidesPage } from './pages/Rides'
 import { StaysPage } from './pages/Stays'
 import { FoodPage } from './pages/Food'
 import { FloatPage } from './pages/Float'
+import { AppMigrationPage } from './pages/AppMigration'
 import { TicketsPage } from './pages/Tickets'
 import { EsimPage } from './pages/Esim'
 import { BundlesPage } from './pages/Bundles'
@@ -101,6 +102,7 @@ export function AppRoutes() {
         <Route path="cases/:id" element={<CasesPage />} />
         <Route path="ai-governance" element={<AiGovernancePage />} />
         <Route path="float" element={<FloatPage />} />
+        <Route path="app-migration" element={<AppMigrationPage />} />
         <Route path="sign-ins" element={<SignInMonitorPage />} />
         <Route path="notifications" element={<NotificationsPage />} />
         <Route path="audit" element={<AuditPage />} />

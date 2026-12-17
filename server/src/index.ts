@@ -9,6 +9,8 @@ const { createServer } = await import('./server')
 
 const config = loadConfig()
 const server = await createServer(config)
+// Demo only: Lerato's agent and merchant accounts, linked to her wallet (not in tests).
+if (config.seed) await (await import('./db/demoAccounts')).ensureDemoLeratoBusinesses(server.db)
 const { app, configWatcher, intentSweeper, atmSweeper, stopOrderSweeper, splitSweeper, loanSweeper, ecosureSync, lapseSweeper, storeSync, ecocashReconciler, microLoanSweeper, loyaltySweeper, marketSweeper, surveillance, push, apiMetrics } = server
 
 await app.listen({ port: config.port, host: config.host })
@@ -37,6 +39,9 @@ createFoodSweeper(server.ctx).start()
 // Float Optimizer: agents' float forecasts and alerts (interval set in AI governance).
 const { createFloatSweeper } = await import('./services/float')
 createFloatSweeper(server.ctx).start()
+// USSD → EcoCash App migration: money-in and low-balance triggers, reminders, bundle rewards (AI governance).
+const { createMigrationSweeper } = await import('./services/ussdMigration')
+createMigrationSweeper(server.ctx).start()
 surveillance.start()
 if (config.pushEnabled) push.start()
 apiMetrics.start()

@@ -3,6 +3,8 @@ import { useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { useCallback, useRef, useState } from 'react'
 import { ActivityIndicator, Alert, Pressable, Share, StyleSheet, Text, View } from 'react-native'
 import type { Cause, MoneyResult } from '../../../shared/api'
+import makeQr from 'qrcode-generator'
+import { QrCode } from '../../components/QrCode'
 import { Sheet, SheetOption } from '../../components/Sheet'
 import { Avatar, Button, Card, Header, Icon, ListRow, Pill, Screen, SectionTitle } from '../../components/ui'
 import { iconForChat } from '../../components/icons'
@@ -15,6 +17,8 @@ import { useMoqoqo } from '../../state/useMoqoqo'
 import { colors } from '../../theme'
 
 const PINK = '#DB2777'
+/** What a cause's QR holds: opens it in the app (Scan / Pay, or the phone camera). */
+export const donateQr = (code: string) => `moqoqo://donate/${code}`
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })
 
 /**
@@ -32,6 +36,8 @@ export default function CauseScreen() {
   const [missing, setMissing] = useState(false)
   const [anonymous, setAnonymous] = useState(false)
   const [picking, setPicking] = useState(false)
+  const [showQr, setShowQr] = useState(false)
+  const [printing, setPrinting] = useState(false)
   const clientId = useRef(uid())
   const fail = (e: unknown) => (e instanceof ApiFailure && ['VALIDATION', 'CONFLICT', 'FORBIDDEN'].includes(e.code) ? toast(e.message) : moqoqo.fail(e))
 
@@ -75,6 +81,31 @@ export default function CauseScreen() {
       toast(t.donate.shared)
     } catch (e) {
       fail(e)
+    }
+  }
+
+  /** A poster with the cause's QR, through the phone's print dialog (Wi-Fi printer or Save as PDF). */
+  const printPoster = async () => {
+    setPrinting(true)
+    try {
+      const qr = makeQr(0, 'M')
+      qr.addData(donateQr(c.code))
+      qr.make()
+      const esc = (x: string) => x.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[ch]!)
+      const html = `<html><body style="font-family:sans-serif;text-align:center;padding:40px;color:#111">
+        <div style="color:${PINK};font-size:22px;font-weight:800">EcoCash · ${esc(t.donate.title)}</div>
+        <h1 style="font-size:34px;margin:18px 0 6px">${esc(c.title)}</h1>
+        <div style="font-size:16px;color:#555">${esc(t.donate.by(c.organiser.name))}</div>
+        <div style="margin:28px auto;width:340px">${qr.createSvgTag({ cellSize: 8, margin: 2, scalable: true })}</div>
+        <div style="font-size:20px;font-weight:700">${esc(t.donate.posterGive)}</div>
+        <div style="font-size:16px;color:#555;margin-top:8px">${esc(t.donate.posterCode(c.code))}</div>
+      </body></html>`.replace(/<svg /, '<svg style="width:340px;height:340px" ')
+      const Print = await import('expo-print')
+      await Print.printAsync({ html })
+    } catch (e) {
+      moqoqo.fail(e)
+    } finally {
+      setPrinting(false)
     }
   }
 
@@ -142,6 +173,7 @@ export default function CauseScreen() {
         <Button label={t.donate.share} icon="share-social" variant="ghost" onPress={shareLink} style={{ flex: 1 }} />
         <Button label={t.donate.shareChat} icon="chatbubbles" variant="ghost" onPress={() => setPicking(true)} style={{ flex: 1 }} />
       </View>
+      <Button label={t.donate.qr} icon="qr-code-outline" variant="ghost" onPress={() => setShowQr(true)} style={{ marginTop: 10 }} />
 
       {c.mine && (
         <Card style={{ marginTop: 14, paddingVertical: 4 }}>
@@ -159,6 +191,19 @@ export default function CauseScreen() {
             right={<Text style={s.amount}>{fmt(g.amount)}</Text>} />
         ))}
       </Card>
+
+      <Sheet visible={showQr} title={t.donate.qrTitle} onClose={() => setShowQr(false)}>
+        <View style={s.qrBox}>
+          <Text style={s.title}>{c.title}</Text>
+          <Text style={s.muted}>{c.code}</Text>
+          <QrCode value={donateQr(c.code)} size={240} label={t.donate.qrTitle} />
+          <Text style={[s.muted, { textAlign: 'center' }]}>{t.donate.qrHint}</Text>
+          <View style={[s.shareRow, { alignSelf: 'stretch' }]}>
+            <Button label={t.donate.share} icon="share-social" variant="ghost" onPress={shareLink} style={{ flex: 1 }} />
+            <Button label={printing ? t.donate.printing : t.donate.printQr} icon="print-outline" disabled={printing} onPress={printPoster} style={{ flex: 1, backgroundColor: PINK }} />
+          </View>
+        </View>
+      </Sheet>
 
       <Sheet visible={picking} title={t.donate.pickChat} onClose={() => setPicking(false)}>
         {chats.filter((x) => !x.official).slice(0, 8).map((x) => (
@@ -182,5 +227,6 @@ const s = StyleSheet.create({
   check: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12 },
   checkText: { flex: 1, fontSize: 14, color: colors.text },
   shareRow: { flexDirection: 'row', gap: 10, marginTop: 12 },
+  qrBox: { alignItems: 'center', gap: 10, paddingBottom: 12 },
   amount: { fontSize: 15, fontWeight: '700', color: colors.text },
 })

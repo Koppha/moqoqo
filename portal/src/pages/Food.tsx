@@ -174,7 +174,7 @@ function OrdersCard() {
                       <td>{o.customerName}<div className="muted small">{o.courierName ?? '–'}</div></td>
                       <td className="num">{formatMoney(o.subtotal)}</td>
                       <td className="num">{formatMoney(o.deliveryFee)}</td>
-                      <td className="num">{formatMoney(o.total)}</td>
+                      <td className="num">{formatMoney(o.total)}{o.payMethod === 'cash' ? <div className="muted small">Cash on delivery</div> : null}</td>
                       <td className="num">{formatMoney(o.commission)}</td>
                       <td>
                         <span className={`chip ${ORDER[o.status].chip}`}>{ORDER[o.status].label}</span>
@@ -248,6 +248,16 @@ function SettingsCard() {
           </Field>
           <Field label="Ask couriers within (km of the restaurant)" hint="Widens each time nobody takes it.">{(p) => <input {...p} type="number" min={0.5} max={50} step={0.5} value={v.courierRadiusKm} onChange={num('courierRadiusKm')} />}</Field>
           <Field label="Ask again, wider, after (minutes)">{(p) => <input {...p} type="number" min={1} max={60} value={v.offerMinutes} onChange={num('offerMinutes')} />}</Field>
+          <Field label="Cash on delivery" hint="The courier collects the total; food + service fee comes from the courier’s wallet (or their Rides cash balance).">
+            {(p) => (
+              <select {...p} value={v.cashEnabled ? 'on' : 'off'} onChange={(e) => setV({ ...v, cashEnabled: e.target.value === 'on' })}>
+                <option value="on">On</option>
+                <option value="off">Off</option>
+              </select>
+            )}
+          </Field>
+          <Field label="Largest cash order (M)">{(p) => <input {...p} type="number" min={1} value={v.maxCashOrder} onChange={num('maxCashOrder')} />}</Field>
+          <Field label="Cash orders a day for new customers" hint="Until their first order is delivered.">{(p) => <input {...p} type="number" min={0} max={50} value={v.newCustomerCashPerDay} onChange={num('newCustomerCashPerDay')} />}</Field>
         </div>
 
         <h3 className="panel-subtitle">Cuisines</h3>

@@ -1,6 +1,6 @@
 import * as ImagePicker from 'expo-image-picker'
 import { Redirect, router, useLocalSearchParams } from 'expo-router'
-import { useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
 import { checkServiceValues, localNumber, phoneNetwork, serviceAmount, serviceFee, type ServiceDef, type ServiceField, type ServiceQuote, type ServiceResult, type ServiceValues } from '../../../shared/api'
 import { ContactPickButton } from '../../components/ContactPickButton'
@@ -13,7 +13,7 @@ import { useT } from '../../i18n'
 import { api, errorCode, ApiFailure } from '../../lib/api'
 import { fmt, maskMsisdn, uid } from '../../lib/format'
 import { FORM_MAX } from '../../lib/layout'
-import { rememberPayee } from '../../lib/recentPayees'
+import { latestPayee, rememberPayee } from '../../lib/recentPayees'
 import { cachedService, useLocalized, useServices } from '../../lib/services'
 import { useDialogs } from '../../state/Dialogs'
 import { useMoqoqo } from '../../state/useMoqoqo'
@@ -27,7 +27,7 @@ type Upload = { status: 'uploading' | 'done' | 'error'; id?: string }
  * work the same way without money.
  */
 export default function ServiceScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>()
+  const { id, last } = useLocalSearchParams<{ id: string; last?: string }>()
   const t = useT()
   const L = useLocalized()
   const { services } = useServices()
@@ -35,7 +35,9 @@ export default function ServiceScreen() {
   if (!def) return <Screen><Header title={t.svc.title} /><ActivityIndicator style={{ marginTop: 40 }} color={colors.primary} /></Screen>
   // Bundles come from the portal's bundle catalogue, menu by menu.
   if (def.executor === 'bundle') return <Redirect href="/bundles" />
-  return <ServiceForm key={def.id} def={def} title={L(def.name)} />
+  // Pay bill › Pay last: the last payment's values, straight to the review.
+  const again = last === '1' ? latestPayee(`service:${def.id}`) : undefined
+  return <ServiceForm key={def.id} def={def} title={L(def.name)} initialValues={again?.values} autoReview={!!again} />
 }
 
 /** Phone fields that offer "Self" (my own number) start with it (airtime, bundles), when that number's network is one they take. */
@@ -69,14 +71,16 @@ function payeeOf(def: ServiceDef, values: ServiceValues) {
  * The form for one service. `submit` replaces the normal submit (EcoCash Business › Upgrade sends the KYC request for
  * a customer); `intro` shows above the fields; `startEmpty` skips the person's own number as a default.
  */
-export function ServiceForm({ def, title, submit, intro, startEmpty }: {
+export function ServiceForm({ def, title, submit, intro, startEmpty, initialValues, autoReview }: {
   def: ServiceDef; title: string; submit?: (values: ServiceValues, pin: string, clientId: string) => Promise<ServiceResult>; intro?: ReactNode; startEmpty?: boolean
+  /** Values to start with (Pay last); utoReview then fetches the review at once. */
+  initialValues?: ServiceValues; autoReview?: boolean
 }) {
   const t = useT()
   const L = useLocalized()
   const { state, settled, fail, toast } = useMoqoqo()
   const { askPin } = useDialogs()
-  const [values, setValues] = useState<ServiceValues>(() => (startEmpty ? {} : ownNumberDefaults(def, state.me?.msisdn)))
+  const [values, setValues] = useState<ServiceValues>(() => initialValues ?? (startEmpty ? {} : ownNumberDefaults(def, state.me?.msisdn)))
   const [touched, setTouched] = useState(false)
   const [uploads, setUploads] = useState<Record<string, Upload>>({})
   const [quote, setQuote] = useState<ServiceQuote | null>(null)
@@ -113,6 +117,15 @@ export function ServiceForm({ def, title, submit, intro, startEmpty }: {
       setBusy(false)
     }
   }
+
+  // Pay last: review straight away, once.
+  const autoDone = useRef(false)
+  useEffect(() => {
+    if (!autoReview || autoDone.current) return
+    autoDone.current = true
+    review()
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, on open
+  }, [autoReview])
 
   const confirm = async () => {
     if (!quote) return

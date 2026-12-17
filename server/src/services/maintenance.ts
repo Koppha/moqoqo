@@ -1,4 +1,4 @@
-import { getBranding, miniAppIconPaths } from './branding'
+import { getBranding, miniAppIconPaths, miniAppNewUntil } from './branding'
 import { DEFAULT_DEVICE_SECURITY, type AppConfig, type AppConfigBody, type DeviceSecurity, type LocalizedText, type Maintenance, type MaintenanceStatus, type MaintenanceWindow } from '../../../shared/api'
 import type { Queryable } from '../db/index'
 import { iso } from '../lib/time'
@@ -83,7 +83,7 @@ export async function appConfig(q: Queryable): Promise<AppConfig> {
     announcement: await getSetting<LocalizedText>(q, 'announcement'),
     minVersion: { customer: minVersion.customer ?? null, business: minVersion.business ?? null, ecosure: minVersion.ecosure ?? null, society: minVersion.society ?? null },
     serverTime: new Date().toISOString(),
-    branding: { logo: (await getBranding(q)).logo?.path ?? null, miniAppIcons: await miniAppIconPaths(q) },
+    branding: { logo: (await getBranding(q)).logo?.path ?? null, miniAppIcons: await miniAppIconPaths(q), miniAppNew: await miniAppNewUntil(q) },
     deviceSecurity: await deviceSecurity(q),
     ussd: await getUssdSettings(q),
     contact: await getContactSettings(q),

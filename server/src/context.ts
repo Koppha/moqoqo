@@ -19,6 +19,7 @@ import { checkKyc } from './services/kyc'
 import { afterTransfer, checkRisk } from './services/risk'
 import { earnForTransfer } from './services/loyalty'
 import { referralForTransfer } from './services/referrals'
+import { migrationForTransfer } from './services/ussdMigration'
 
 export interface Ctx {
   db: Db
@@ -70,6 +71,8 @@ export function createCtx(parts: Omit<Ctx, 'tx' | 'publish' | 'assistant' | 'llm
       await earnForTransfer(q, result.tx)
       // Share & earn: a referred friend's first payment rewards both of them.
       await referralForTransfer(q, outboxes.get(q), (next) => ledger.transfer(q, next), result.tx)
+      // USSD → App migration: a nudged customer did it in the app (the reward, once).
+      await migrationForTransfer(q, outboxes.get(q), (next) => ledger.transfer(q, next), result.tx)
       outboxes.get(q)?.transfers.push(result)
       return result
     },

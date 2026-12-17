@@ -77,6 +77,8 @@ export default function BusinessHome() {
     { icon: 'wifi', color: '#0EA5E9', label: t.biz.bundles, to: { pathname: '/service/[id]', params: { id: 'svc-bundles' } } },
     { icon: 'storefront', color: '#E8590C', label: t.biz.payMerchant, to: '/pay' },
     { icon: 'business', color: '#4F46E5', label: t.biz.bank, to: '/bank' },
+    // Cardless ATM cash from the takings (number + code at a partner ATM), like agents and customers.
+    { icon: 'cash', color: '#16A34A', label: t.atm.title, to: '/atm' },
     { icon: 'add-circle', color: '#0F766E', label: t.biz.addBank, to: '/biz-bank-account' },
     { icon: 'bag-handle', color: '#DB2777', label: t.shop.title, to: '/shop' },
     { icon: 'person-circle', color: '#64748B', label: t.biz.profile, to: '/biz-profile' },
@@ -188,6 +190,11 @@ function AgentHome({ summary }: { summary: AgentSummary | null }) {
     { icon: 'wallet-outline', label: t.biz.addMoney, to: '/topup' },
     { icon: 'business-outline', label: t.biz.transferBank, to: '/bank' },
     { icon: 'cash-outline', label: t.atm.title, to: '/atm' },
+    { icon: 'storefront-outline', label: t.biz.payMerchant, to: '/pay' },
+    { icon: 'trending-up-outline', label: t.floatOpt.title, to: '/biz-float' },
+    { icon: 'qr-code-outline', label: t.receive.myQr, to: '/biz/qr' },
+    { icon: 'time-outline', label: t.biz.tabHistory, to: '/biz/history' },
+    { icon: 'person-circle-outline', label: t.biz.profile, to: '/biz-profile' },
   ]
   const services2: GridItem[] = [
     { icon: 'person-add-outline', label: t.biz.registration, to: '/biz-action/register' },
@@ -227,8 +234,7 @@ function AgentHome({ summary }: { summary: AgentSummary | null }) {
         </Pressable>
         <FloatCard />
 
-        <Text style={s.gridTitle}>{t.biz.availableServices}</Text>
-        <View style={s.grid}>{services1.map((x) => <GridTile key={x.label} item={x} />)}</View>
+        <ServicePages title={t.biz.availableServices} items={services1} />
         <Text style={s.gridTitle}>{t.biz.regUpgrade}</Text>
         <View style={s.grid}>{services2.map((x) => <GridTile key={x.label} item={x} />)}</View>
 
@@ -251,6 +257,48 @@ function AgentHome({ summary }: { summary: AgentSummary | null }) {
         </Card>
       </View>
     </ScrollView>
+  )
+}
+
+/**
+ * Available services like the agent app: six to a page (two rows of three), swiped sideways with dots under them;
+ * View all shows every service at once.
+ */
+const PER_PAGE = 6
+function ServicePages({ title, items }: { title: string; items: GridItem[] }) {
+  const t = useT()
+  const [all, setAll] = useState(false)
+  const [width, setWidth] = useState(0)
+  const [page, setPage] = useState(0)
+  const pages = Array.from({ length: Math.ceil(items.length / PER_PAGE) }, (_, i) => items.slice(i * PER_PAGE, (i + 1) * PER_PAGE))
+  return (
+    <>
+      <View style={s.pagesHead}>
+        <Text style={[s.gridTitle, { marginTop: 0, marginBottom: 0, flex: 1 }]}>{title}</Text>
+        {pages.length > 1 && (
+          <Pressable accessibilityRole="button" onPress={() => setAll((v) => !v)} hitSlop={8}>
+            <Text style={s.viewAll}>{all ? t.biz.showLess : t.biz.viewAll}</Text>
+          </Pressable>
+        )}
+      </View>
+      {all || pages.length < 2 ? (
+        <View style={s.grid}>{items.map((x) => <GridTile key={x.label} item={x} />)}</View>
+      ) : (
+        <View onLayout={(e) => setWidth(e.nativeEvent.layout.width)}>
+          {width > 0 && (
+            <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}
+              onMomentumScrollEnd={(e) => setPage(Math.round(e.nativeEvent.contentOffset.x / width))}>
+              {pages.map((p, i) => (
+                <View key={i} style={{ width }} accessibilityLabel={t.biz.servicesPage(i + 1, pages.length)}>
+                  <View style={s.grid}>{p.map((x) => <GridTile key={x.label} item={x} />)}</View>
+                </View>
+              ))}
+            </ScrollView>
+          )}
+          <View style={s.dots}>{pages.map((_, i) => <View key={i} style={[s.dot, i === page && s.dotOn]} />)}</View>
+        </View>
+      )}
+    </>
   )
 }
 
@@ -296,6 +344,11 @@ const s = StyleSheet.create({
   divider: { width: StyleSheet.hairlineWidth, alignSelf: 'stretch', backgroundColor: colors.border, marginHorizontal: 12 },
   smallCaps: { fontSize: 11.5, fontWeight: '600', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.4 },
   todayValue: { fontSize: 18, fontWeight: '800', color: colors.text, marginTop: 4 },
+  pagesHead: { flexDirection: 'row', alignItems: 'center', marginTop: 22, marginBottom: 10 },
+  viewAll: { fontSize: 14, fontWeight: '700', color: colors.primary },
+  dots: { flexDirection: 'row', justifyContent: 'center', gap: 6, marginTop: 10 },
+  dot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.border },
+  dotOn: { width: 16, backgroundColor: colors.primary },
   gridTitle: { fontSize: 15.5, fontWeight: '600', color: colors.text, marginTop: 22, marginBottom: 10 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
   gridTile: { width: '31.5%', minHeight: 92, backgroundColor: colors.surface, borderRadius: radius.md, padding: 12, justifyContent: 'space-between', borderWidth: 1, borderColor: colors.border },

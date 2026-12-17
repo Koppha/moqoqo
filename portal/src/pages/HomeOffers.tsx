@@ -14,7 +14,7 @@ export const AUDIENCE_LABEL: Record<Audience, string> = {
 }
 export const TARGET_LABEL: Record<(typeof OFFER_TARGETS)[number], string> = {
   ecosure: 'EcoSure (home)', ecosure_funeral: 'EcoSure funeral quote', ecosure_short_term: 'EcoSure short-term quotes', send: 'Send money', topup: 'Card to wallet',
-  bank: 'Wallet to bank', remit: 'Send abroad (remittance)', atm: 'ATM cash', money: 'Pay code', receive_money: 'Receive money', split: 'Split bill', lec: 'LEC', news: 'News & offers', kyc: 'Update KYC',
+  bank: 'Wallet to bank', remit: 'Remittance', atm: 'ATM cash', money: 'Pay code', receive_money: 'Receive money', split: 'Split bill', lec: 'LEC', news: 'News & offers', kyc: 'Update KYC',
 }
 const SECTION_LABEL: Record<HomeSection, string> = { offers: 'Banners (offers)', services: 'Services grid', requests: 'Requests waiting', transactions: 'Recent transactions' }
 

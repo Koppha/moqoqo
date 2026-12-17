@@ -125,6 +125,18 @@ function MiniAppIcons({ branding, onSaved }: { branding: Branding; onSaved: (b: 
     }
   }
 
+  /** "New" tag: a date (the last day it shows), 'off', or null for the app's own default. */
+  const setNew = async (app: (typeof MINI_APP_ICONS)[number], until: string | null) => {
+    try {
+      onSaved(await api.branding.miniAppNew(app.id, { until }))
+      toast.success(until === null ? `${app.name}: New tag back to the app's default.` : until === 'off' ? `${app.name}: no New tag.` : `${app.name} shows New until ${until}.`)
+    } catch (err) {
+      toast.error(errorMessage(err))
+    }
+  }
+  const today = new Date().toISOString().slice(0, 10)
+  const in30 = new Date(Date.now() + 30 * 864e5).toISOString().slice(0, 10)
+
   const reset = async (app: (typeof MINI_APP_ICONS)[number]) => {
     try {
       onSaved(await api.branding.miniAppIcon(app.id, { assetId: null }))
@@ -136,6 +148,10 @@ function MiniAppIcons({ branding, onSaved }: { branding: Branding; onSaved: (b: 
 
   return (
     <Card title="Mini app icons" icon="grid">
+      <p className="muted small">
+        Each mini app's <b>New</b> tag shows until the date you set (the last day it shows, Lesotho time), and goes away for a person once
+        they have opened that mini app. <i>App default</i> keeps the tag the app ships with.
+      </p>
       <p className="muted small">
         The icon on each mini app's tile in EcoCash Super App (Home and Services) and inside the mini app. Square PNG, 1024 × 1024 is best (512 at least),
         artwork inside the middle 66%: tiles are cut to a circle. EcoSure is also its own app, so its icon is the EcoSure app's home-screen icon too,
@@ -161,11 +177,29 @@ function MiniAppIcons({ branding, onSaved }: { branding: Branding; onSaved: (b: 
                   <input id={id} type="file" accept="image/png" className="sr-only" disabled={!canWrite || busy !== null} onChange={pick(app)} />
                   {asset && <WriteButton size="sm" variant="ghost" onClick={() => reset(app)}>Use built-in</WriteButton>}
                 </div>
+                <NewUntil value={branding.miniAppNew?.[app.id]} today={today} in30={in30} disabled={!canWrite} name={app.name} onChange={(until) => setNew(app, until)} />
               </div>
             </li>
           )
         })}
       </ul>
     </Card>
+  )
+}
+
+/** A mini app's "New" tag: until a date, off, or the app's default. */
+function NewUntil({ value, today, in30, disabled, name, onChange }: {
+  value: string | undefined; today: string; in30: string; disabled: boolean; name: string; onChange: (until: string | null) => void
+}) {
+  const state = value === undefined ? 'App default' : value === 'off' ? 'Off' : value < today ? `Ended ${value}` : `Until ${value}`
+  return (
+    <div className="row-gap" style={{ alignItems: 'center', flexWrap: 'wrap' }}>
+      <span className={`chip ${value && value !== 'off' && value >= today ? 'chip-success' : 'chip-info'}`}>New: {state}</span>
+      <input type="date" aria-label={`${name}: New until`} min={today} value={value && value !== 'off' ? value : ''} disabled={disabled}
+        onChange={(e) => e.target.value && onChange(e.target.value)} />
+      {!value && <WriteButton size="sm" variant="ghost" onClick={() => onChange(in30)}>30 days</WriteButton>}
+      {value !== 'off' && <WriteButton size="sm" variant="ghost" onClick={() => onChange('off')}>Turn off</WriteButton>}
+      {value !== undefined && <WriteButton size="sm" variant="ghost" onClick={() => onChange(null)}>App default</WriteButton>}
+    </div>
   )
 }

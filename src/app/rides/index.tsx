@@ -1,34 +1,67 @@
 import { router, useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
-import type { Ride, RideHome, RidePlace, RidePoint, RideQuote } from '../../../shared/api'
+import { useSafeAreaInsets } from 'react-native-safe-area-context'
+import type {
+  Ride, RideHome, RidePayMethod, RidePlace, RidePlaceSearch, RidePlaceSuggestion, RidePoint, RidePricing, RideQuote, RideType,
+} from '../../../shared/api'
 import { RideMap, type RidePin } from '../../components/RideMap'
-import { Button, Card, Header, Icon, ListRow, Screen, SectionTitle } from '../../components/ui'
+import { Sheet } from '../../components/Sheet'
+import { Button, Icon, type IconName, Screen } from '../../components/ui'
 import { useT } from '../../i18n'
 import { api } from '../../lib/api'
 import { fmt } from '../../lib/format'
 import { useHere } from '../../lib/places'
-import { ACTIVE_RIDE, km, newClientId, RIDES } from '../../lib/rides'
+import { ACTIVE_RIDE, km, newClientId, RIDE_TYPE_ICON, RIDE_WHENS, RIDES, timeLabel, whenToIso, type RideWhen } from '../../lib/rides'
 import { useDialogs } from '../../state/Dialogs'
 import { useMoqoqo } from '../../state/useMoqoqo'
 import { colors, radius } from '../../theme'
 
+type Mode = 'home' | 'search' | 'pin' | 'options'
+/** Which point the search or the pin is for. A stop: its index, or -1 to add one. */
+type Target = { kind: 'pickup' } | { kind: 'drop' } | { kind: 'stop'; index: number } | { kind: 'save'; as: 'home' | 'work' }
+
+const SOURCE_ICON: Record<RidePlaceSuggestion['source'], IconName> = {
+  saved: 'star', recent: 'time-outline', popular: 'flame-outline', map: 'storefront-outline', search: 'map-outline',
+}
+const PAY_ICON: Record<RidePayMethod, IconName> = { wallet_auto: 'wallet-outline', wallet_pin: 'keypad-outline', cash: 'cash-outline' }
+const PAY_METHODS: RidePayMethod[] = ['wallet_auto', 'wallet_pin', 'cash']
+
 /**
- * Rides (passenger): pickup (the phone's location, or a tap on the map), drop-off (a popular place or a tap on the map),
- * then the passenger's own fare offer (not below the day/night minimum). The fare is held with the PIN until the trip ends.
+ * Rides (passenger), like the big ride apps but in EcoCash colours: a full-screen map with a "Where to?" sheet. Type
+ * to search (Home/Work, recent drop-offs, popular places, EcoCash places, and the optional map search), or pick the
+ * point by moving the map under the pin. Then ride types with upfront prices and ETAs (or offer your own fare), extra
+ * stops, pay method (nothing is taken now), now or later, and booking for someone else.
  */
 export default function Rides() {
   const t = useT()
   const r = t.rides
-  const { fail } = useMoqoqo()
+  const { fail, toast } = useMoqoqo()
   const { askPin } = useDialogs()
   const { here, status } = useHere()
+  const insets = useSafeAreaInsets()
   const [home, setHome] = useState<RideHome | null>(null)
   const [pickup, setPickup] = useState<RidePlace | null>(null)
   const [drop, setDrop] = useState<RidePlace | null>(null)
-  const [picking, setPicking] = useState<'pickup' | 'drop' | null>(null)
+  const [stops, setStops] = useState<RidePlace[]>([])
+  const [mode, setMode] = useState<Mode>('home')
+  const [target, setTarget] = useState<Target>({ kind: 'drop' })
+  const [query, setQuery] = useState('')
+  const [found, setFound] = useState<RidePlaceSearch | null>(null)
+  const [searching, setSearching] = useState(false)
+  const [pinAt, setPinAt] = useState<RidePoint | null>(null)
+  const [pinStart, setPinStart] = useState<RidePoint | null>(null)
+  const [pinName, setPinName] = useState('')
   const [quote, setQuote] = useState<RideQuote | null>(null)
+  const [rideType, setRideType] = useState<RideType | null>(null)
+  const [pricing, setPricing] = useState<RidePricing>('fixed')
   const [offer, setOffer] = useState('')
+  const [payMethod, setPayMethod] = useState<RidePayMethod>('wallet_auto')
+  const [when, setWhen] = useState<RideWhen>('now')
+  const [forSomeone, setForSomeone] = useState(false)
+  const [riderName, setRiderName] = useState('')
+  const [contactOpen, setContactOpen] = useState(false)
+  const [contact, setContact] = useState({ name: '', msisdn: '' })
   const [busy, setBusy] = useState(false)
   const clientId = useRef(newClientId())
 
@@ -40,51 +73,131 @@ export default function Rides() {
   // Pickup follows the phone until the person picks another point.
   const from: RidePlace | null = useMemo(() => pickup ?? (here ? { ...here, name: r.myLocation } : null), [pickup, here, r.myLocation])
 
+  // Typed search (debounced). Only the words and a rough area go to the server; the server decides about outside search.
+  useEffect(() => {
+    if (mode !== 'search') return
+    let alive = true
+    const bias = from ?? here
+    const timer = setTimeout(() => {
+      setSearching(true)
+      const qs = `q=${encodeURIComponent(query.trim())}${bias ? `&lat=${bias.lat.toFixed(2)}&lng=${bias.lng.toFixed(2)}` : ''}`
+      api<RidePlaceSearch>(`/v1/rides/places/search?${qs}`)
+        .then((x) => alive && setFound(x))
+        .catch(() => alive && setFound({ items: [], searched: false, searchFailed: true }))
+        .finally(() => alive && setSearching(false))
+    }, query.trim() ? 350 : 0)
+    return () => { alive = false; clearTimeout(timer) }
+    // The bias only needs to be rough: don't search again on every location tick.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, query])
+
+  // Upfront prices and ETAs for every ride type, again when a point, a stop or the time changes.
+  const stopsKey = stops.map((x) => `${x.lat},${x.lng}`).join('|')
   useEffect(() => {
     if (!from || !drop) return
     let alive = true
-    api<RideQuote>('/v1/rides/quote', { body: { pickup: { lat: from.lat, lng: from.lng }, drop: { lat: drop.lat, lng: drop.lng } } })
+    api<RideQuote>('/v1/rides/quote', {
+      body: { pickup: { lat: from.lat, lng: from.lng }, drop: { lat: drop.lat, lng: drop.lng }, stops: stops.map((x) => ({ lat: x.lat, lng: x.lng })), at: whenToIso(when) },
+    })
       .then((q) => {
         if (!alive) return
         setQuote(q)
-        setOffer((o) => (o ? o : String(q.suggestedFare)))
+        setRideType((cur) => (cur && q.options.some((o) => o.id === cur) ? cur : (q.options.find((o) => o.drivers > 0) ?? q.options[0])?.id ?? null))
+        setOffer((o) => o || String(q.suggestedFare))
       })
       .catch(() => {})
     return () => { alive = false }
-    // Re-quote when the points move, not on every location tick of the same pickup.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [from?.lat.toFixed(4), from?.lng.toFixed(4), drop?.lat, drop?.lng])
+  }, [from?.lat.toFixed(4), from?.lng.toFixed(4), drop?.lat, drop?.lng, stopsKey, when])
 
   const pins = useMemo(() => {
+    if (mode === 'pin') return pinStart ? [{ ...pinStart, kind: 'me' as const }] : []
     const p: RidePin[] = []
     if (from) p.push({ ...from, kind: 'pickup', label: from.name })
+    stops.forEach((x) => p.push({ ...x, kind: 'stop', label: x.name }))
     if (drop) p.push({ ...drop, kind: 'drop', label: drop.name })
     for (const c of quote?.drivers ?? []) p.push({ ...c, kind: 'car' })
     return p
-  }, [from, drop, quote])
+  }, [mode, pinStart, from, stops, drop, quote])
 
-  const onPick = (pt: RidePoint) => {
-    if (picking === 'pickup' || (!picking && !from)) setPickup({ ...pt, name: r.pinnedPlace })
-    else if (picking === 'drop' || !drop) { setDrop({ ...pt, name: r.pinnedPlace }); setOffer('') }
-    setPicking(null)
-  }
-
-  if (!home) return <Screen><Header title={r.title} /><ActivityIndicator color={RIDES} style={{ marginTop: 32 }} /></Screen>
+  if (!home) return <Screen><ActivityIndicator color={RIDES} style={{ marginTop: 64 }} /></Screen>
 
   const current = home.current && ACTIVE_RIDE.includes(home.current.status) ? home.current : null
+  const option = quote?.options.find((o) => o.id === rideType) ?? null
   const min = quote?.minFare ?? home.minFare
-  const night = quote?.night ?? home.night
-  const fare = Math.round(Number(offer) * 100) / 100
-  const ok = !!from && !!drop && fare >= min
+  const fare = pricing === 'offer' ? Math.round(Number(offer) * 100) / 100 : option?.price ?? 0
+  const owes = home.debts.reduce((a, d) => a + d.amount, 0)
+  const ok = !!from && !!drop && !!option && fare > 0 && (pricing === 'fixed' || fare >= min) && !owes && home.enabled && (!forSomeone || riderName.trim().length >= 2)
 
-  const request = async () => {
-    if (!from || !drop) return
-    const pin = await askPin({ label: r.pinLabel(fmt(fare)), amount: fare })
+  // ---------- moving between steps ----------
+  const openSearch = (to: Target, text = '') => {
+    setTarget(to)
+    setQuery(text)
+    setFound(null)
+    setMode('search')
+  }
+  const goOn = (p: RidePlace | null = drop) => setMode(p && from ? 'options' : 'home')
+  const choose = async (p: RidePlace) => {
+    const place = { name: p.name, lat: p.lat, lng: p.lng }
+    if (target.kind === 'save') {
+      try {
+        await api(`/v1/rides/places/${target.as}`, { method: 'PUT', body: place })
+        toast(r.savedPlace(target.as === 'home' ? r.home : r.work))
+        load()
+      } catch (e) { fail(e) }
+      setMode(drop ? 'options' : 'home')
+      return
+    }
+    if (target.kind === 'pickup') { setPickup(place); goOn() }
+    else if (target.kind === 'drop') { setDrop(place); setOffer(''); goOn(place) }
+    else {
+      setStops((xs) => (target.index < 0 ? [...xs, place] : xs.map((x, i) => (i === target.index ? place : x))))
+      setMode('options')
+    }
+  }
+  const startPin = () => {
+    const cur = target.kind === 'pickup' ? from : target.kind === 'drop' ? drop : target.kind === 'stop' && target.index >= 0 ? stops[target.index] : null
+    const start = cur ?? from ?? here ?? home.places[0] ?? null
+    setPinStart(start ? { lat: start.lat, lng: start.lng } : null)
+    setPinAt(start ? { lat: start.lat, lng: start.lng } : null)
+    setPinName(query.trim())
+    setMode('pin')
+  }
+  const confirmPin = () => {
+    if (!pinAt) return
+    choose({ ...pinAt, name: pinName.trim() || r.pinnedPlace })
+  }
+  const targetLabel = target.kind === 'pickup' ? r.pickup : target.kind === 'drop' ? r.dropoff : target.kind === 'save' ? (target.as === 'home' ? r.home : r.work) : r.stop(target.index < 0 ? stops.length + 1 : target.index + 1)
+
+  // ---------- money ----------
+  const payDebt = async (id: string, amount: number) => {
+    const pin = await askPin({ label: r.payDebtPin(fmt(amount)), amount })
     if (!pin) return
+    try {
+      await api(`/v1/rides/debts/${id}/pay`, { body: { pin } })
+      toast(r.debtPaid)
+      load()
+    } catch (e) { fail(e) }
+  }
+  const request = async () => {
+    if (!from || !drop || !option) return
+    // Nothing is taken now. Wallet (automatic): the PIN is the passenger's OK to take the fare when the trip ends.
+    let pin: string | undefined
+    if (payMethod === 'wallet_auto') {
+      const p = await askPin({ label: r.consentPin(fmt(fare + (quote?.stopsFee ?? 0))) })
+      if (!p) return
+      pin = p
+    }
     setBusy(true)
     try {
-      const ride = await api<Ride>('/v1/rides', { body: { pickup: from, drop, fare, pin, clientId: clientId.current } })
+      const ride = await api<Ride>('/v1/rides', {
+        body: {
+          pickup: from, drop, stops, rideType: option.id, pricing, fare: pricing === 'offer' ? fare : undefined, payMethod, pin,
+          riderName: forSomeone ? riderName.trim() : undefined, scheduledFor: whenToIso(when), clientId: clientId.current,
+        },
+      })
       clientId.current = newClientId()
+      setDrop(null); setStops([]); setQuote(null); setOffer(''); setMode('home'); setWhen('now'); setForSomeone(false); setRiderName('')
       router.push({ pathname: '/rides/[id]', params: { id: ride.id } })
     } catch (e) {
       fail(e)
@@ -93,130 +206,352 @@ export default function Rides() {
     }
   }
 
-  const driveButton = (
-    <Pressable accessibilityRole="button" onPress={() => router.push('/rides/driver')} style={s.drive}>
-      <Icon name="car-sport" size={16} color="#fff" />
-      <Text style={s.driveText}>{r.drive}</Text>
+  // ---------- trusted contact ----------
+  const saveContact = async (remove = false) => {
+    try {
+      if (remove) await api('/v1/rides/contact', { method: 'DELETE' })
+      else await api('/v1/rides/contact', { method: 'PUT', body: { name: contact.name.trim(), msisdn: contact.msisdn.trim() } })
+      toast(remove ? r.contactRemove : r.contactSaved)
+      setContactOpen(false)
+      load()
+    } catch (e) { fail(e) }
+  }
+
+  // ---------- the sheet ----------
+  const sheetTop = mode === 'search' ? insets.top + 8 : undefined
+
+  const searchSheet = (
+    <>
+      <View style={s.searchHead}>
+        <Pressable accessibilityRole="button" accessibilityLabel={r.back} onPress={() => goOn()} hitSlop={8}><Icon name="arrow-back" size={22} color={colors.text} /></Pressable>
+        <View style={s.searchBox}>
+          <View style={[s.dot, { backgroundColor: target.kind === 'pickup' ? colors.success : target.kind === 'stop' ? colors.warn : colors.danger }]} />
+          <TextInput style={s.searchInput} value={query} onChangeText={setQuery} autoFocus placeholder={target.kind === 'pickup' ? r.searchPickup : r.searchDrop}
+            placeholderTextColor={colors.muted} accessibilityLabel={targetLabel} returnKeyType="search" maxLength={100} />
+          {query ? <Pressable accessibilityLabel="×" onPress={() => setQuery('')} hitSlop={8}><Icon name="close-circle" size={18} color={colors.muted} /></Pressable> : null}
+        </View>
+      </View>
+      {target.kind === 'pickup' && here ? (
+        <PlaceRow icon="locate" title={r.myLocation} onPress={() => { setPickup(null); goOn() }} />
+      ) : null}
+      <PlaceRow icon="pin-outline" title={r.pickOnMap} subtitle={query.trim() ? r.useTyped(query.trim()) : r.pickOnMapHint} onPress={startPin} accent />
+      {found?.searchFailed ? <Text style={s.note}>{r.searchFailed}</Text> : null}
+      {searching && !found ? <ActivityIndicator color={RIDES} style={{ marginTop: 12 }} /> : null}
+      {found ? (
+        found.items.length ? found.items.map((p, i) => (
+          <PlaceRow key={`${p.source}-${i}-${p.lat}`} icon={SOURCE_ICON[p.source]} title={p.name} subtitle={[r.source[p.source], p.detail].filter(Boolean).join(' · ')} onPress={() => choose(p)} />
+        )) : query.trim() && !searching ? <Text style={s.empty}>{r.noMatches}</Text> : null
+      ) : null}
+    </>
+  )
+
+  const pinSheet = (
+    <View style={{ gap: 10 }}>
+      <Text style={s.sheetTitle}>{targetLabel}</Text>
+      <Text style={s.note}>{r.pickOnMapHint}</Text>
+      <TextInput style={s.input} value={pinName} onChangeText={setPinName} placeholder={r.pinNamePh} placeholderTextColor={colors.muted} accessibilityLabel={r.pinName} maxLength={120} />
+      <View style={{ flexDirection: 'row', gap: 10 }}>
+        <Button label={r.back} variant="ghost" onPress={() => setMode('search')} style={{ flex: 1, marginTop: 0 }} />
+        <Button label={r.confirmPin(targetLabel.toLowerCase())} onPress={confirmPin} disabled={!pinAt} style={{ flex: 2, marginTop: 0, backgroundColor: RIDES }} />
+      </View>
+    </View>
+  )
+
+  const savedChip = (as: 'home' | 'work') => {
+    const p = home.saved[as]
+    return (
+      <Pressable key={as} accessibilityRole="button" style={s.chip}
+        onPress={() => (p ? (setDrop(p), setOffer(''), goOn(p)) : openSearch({ kind: 'save', as }))}
+        onLongPress={() => openSearch({ kind: 'save', as })}>
+        <Icon name={as === 'home' ? 'home' : 'briefcase'} size={15} color={RIDES} />
+        <Text style={s.chipText} numberOfLines={1}>{p ? (as === 'home' ? r.home : r.work) : as === 'home' ? r.setHome : r.setWork}</Text>
+      </Pressable>
+    )
+  }
+
+  const debtBanner = home.debts.length ? (
+    <View style={s.debt}>
+      <Icon name="alert-circle" size={20} color={colors.danger} />
+      <View style={{ flex: 1 }}>
+        <Text style={s.debtTitle}>{r.owe(fmt(owes))}</Text>
+        <Text style={s.small}>{r.oweHint}</Text>
+      </View>
+      <Pressable accessibilityRole="button" style={s.debtBtn} onPress={() => payDebt(home.debts[0].id, home.debts[0].amount)}><Text style={s.debtBtnText}>{r.payNow}</Text></Pressable>
+    </View>
+  ) : null
+
+  const rideCard = (x: Ride) => (
+    <Pressable key={x.id} accessibilityRole="button" onPress={() => router.push({ pathname: '/rides/[id]', params: { id: x.id } })} style={s.current}>
+      <Icon name={x.status === 'scheduled' ? 'calendar' : 'car'} size={22} color="#fff" />
+      <View style={{ flex: 1 }}>
+        <Text style={s.currentTitle}>{x.status === 'scheduled' && x.scheduledFor ? r.bookedFor(timeLabel(x.scheduledFor)) : `${r.current} · ${r.status[x.status]}`}</Text>
+        <Text style={s.currentSub} numberOfLines={1}>{x.pickup.name} → {x.drop.name}</Text>
+      </View>
+      <Icon name="chevron-forward" size={18} color="#fff" />
     </Pressable>
   )
 
-  return (
-    <Screen style={{ gap: 12 }} footer={current ? undefined : (
-      <View style={s.footer}>
-        <Button label={busy ? '…' : r.request(fmt(ok ? fare : min))} onPress={request} disabled={!ok || busy || !home.enabled} style={{ marginTop: 0, backgroundColor: RIDES }} />
-      </View>
-    )}>
-      <Header title={r.title} right={driveButton} />
-      {current ? (
-        <Pressable onPress={() => router.push({ pathname: '/rides/[id]', params: { id: current.id } })}>
-          <Card style={s.current}>
-            <Icon name="car" size={22} color="#fff" />
-            <View style={{ flex: 1 }}>
-              <Text style={s.currentTitle}>{r.current} · {r.status[current.status]}</Text>
-              <Text style={s.currentSub} numberOfLines={1}>{current.pickup.name} → {current.drop.name}</Text>
-            </View>
-            <Icon name="chevron-forward" size={18} color="#fff" />
-          </Card>
-        </Pressable>
-      ) : null}
-
-      <RideMap pins={pins} onPick={onPick} fitKey={`${drop?.lat ?? ''}`} />
-      {picking ? <Text style={s.hint}>{picking === 'pickup' ? r.tapMapPickup : r.tapMapDrop}</Text>
-        : status === 'denied' && !pickup ? <Text style={s.hint}>{r.noLocation}</Text> : null}
-
-      <Card style={{ gap: 10 }}>
-        <PointRow color={colors.success} label={r.from} value={from?.name ?? (status === 'asking' ? r.locating : r.tapMapPickup)}
-          action={r.pickOnMap} onAction={() => setPicking('pickup')} />
-        <View style={s.sep} />
-        <PointRow color={colors.danger} label={r.to} value={drop?.name ?? '—'} action={r.pickOnMap} onAction={() => setPicking('drop')} />
-      </Card>
-
-      {!drop ? (
+  const homeSheet = (
+    <View style={{ gap: 12 }}>
+      {!home.enabled ? <Text style={s.empty}>{r.off}</Text> : null}
+      {debtBanner}
+      {current ? rideCard(current) : null}
+      {home.upcoming.map(rideCard)}
+      <Pressable accessibilityRole="search" onPress={() => openSearch({ kind: 'drop' })} style={s.whereTo}>
+        <Icon name="search" size={20} color={colors.text} />
+        <Text style={s.whereToText}>{r.whereTo}</Text>
+      </Pressable>
+      <Pressable accessibilityRole="button" onPress={() => openSearch({ kind: 'pickup' })} style={s.fromRow}>
+        <View style={[s.dot, { backgroundColor: colors.success }]} />
+        <Text style={s.small} numberOfLines={1}>{r.pickup}: {from?.name ?? (status === 'asking' ? r.locating : r.noLocation)}</Text>
+        <Text style={s.link}>{r.change}</Text>
+      </Pressable>
+      <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+        {savedChip('home')}
+        {savedChip('work')}
+        {home.places.map((p) => (
+          <Pressable key={p.id} accessibilityRole="button" onPress={() => { setDrop(p); setOffer(''); goOn(p) }} style={s.chip}>
+            <Icon name="location" size={14} color={RIDES} />
+            <Text style={s.chipText} numberOfLines={1}>{p.name}</Text>
+          </Pressable>
+        ))}
+      </ScrollView>
+      {home.recentPlaces.slice(0, 3).map((p, i) => (
+        <PlaceRow key={`recent-${i}`} icon="time-outline" title={p.name} onPress={() => { setDrop(p); setOffer(''); goOn(p) }} />
+      ))}
+      <Pressable accessibilityRole="button" onPress={() => { setContact(home.trustedContact ?? { name: '', msisdn: '' }); setContactOpen(true) }} style={s.fromRow}>
+        <Icon name="shield-checkmark-outline" size={18} color={RIDES} />
+        <Text style={[s.small, { flex: 1 }]} numberOfLines={1}>{home.trustedContact ? `${r.contact}: ${home.trustedContact.name}` : r.contactNone}</Text>
+        <Icon name="chevron-forward" size={16} color={colors.muted} />
+      </Pressable>
+      {home.recent.length ? (
         <>
-          <SectionTitle title={r.popular} />
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-            {home.places.map((p) => (
-              <Pressable key={p.id} accessibilityRole="button" onPress={() => { setDrop(p); setOffer('') }} style={s.chip}>
-                <Icon name="location" size={14} color={RIDES} />
-                <Text style={s.chipText} numberOfLines={1}>{p.name}</Text>
-              </Pressable>
-            ))}
-          </ScrollView>
+          <Text style={s.section}>{r.recent}</Text>
+          {home.recent.slice(0, 5).map((x) => (
+            <PlaceRow key={x.id} icon="car-outline" title={`${x.pickup.name} → ${x.drop.name}`} subtitle={`${r.status[x.status]} · ${new Date(x.createdAt).toLocaleDateString()} · ${fmt(x.total)}`}
+              onPress={() => router.push({ pathname: '/rides/[id]', params: { id: x.id } })} />
+          ))}
         </>
-      ) : (
-        <Card style={{ gap: 8 }}>
-          {quote ? (
-            <Text style={s.small}>{r.distance(km(quote.distanceKm))} · {r.carsNear(quote.drivers.length)}</Text>
-          ) : <ActivityIndicator color={RIDES} />}
-          <Text style={s.label}>{r.yourOffer}</Text>
+      ) : <Text style={s.empty}>{r.noRecent}</Text>}
+    </View>
+  )
+
+  const optionsSheet = (
+    <View style={{ gap: 12 }}>
+      {debtBanner}
+      {/* The route: pickup, stops, drop-off. Tap any to change it. */}
+      <View style={s.route}>
+        <RouteRow color={colors.success} label={r.pickup} value={from?.name ?? r.locating} onPress={() => openSearch({ kind: 'pickup' })} />
+        {stops.map((x, i) => (
+          <RouteRow key={i} color={colors.warn} label={r.stop(i + 1)} value={x.name} onPress={() => openSearch({ kind: 'stop', index: i })}
+            onRemove={() => setStops(stops.filter((_, j) => j !== i))} removeLabel={r.removeStop} />
+        ))}
+        <RouteRow color={colors.danger} label={r.dropoff} value={drop?.name ?? ''} onPress={() => openSearch({ kind: 'drop' })} />
+        {stops.length < home.maxStops ? (
+          <Pressable accessibilityRole="button" onPress={() => openSearch({ kind: 'stop', index: -1 })} style={s.addStop}>
+            <Icon name="add-circle-outline" size={18} color={RIDES} /><Text style={s.link}>{r.addStop}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      {quote ? (
+        <Text style={s.small}>
+          {r.distance(km(quote.distanceKm), quote.durationMin)}
+          {quote.surge > 1 ? ` · ${r.busy(quote.surge.toFixed(2).replace(/0$/, ''))}` : ''}{quote.night ? ` · ${r.nightRates}` : ''}
+        </Text>
+      ) : <ActivityIndicator color={RIDES} />}
+
+      {quote?.options.map((o) => {
+        const on = o.id === rideType
+        return (
+          <Pressable key={o.id} accessibilityRole="radio" accessibilityState={{ selected: on }} onPress={() => setRideType(o.id)} style={[s.type, on && s.typeOn]}>
+            <View style={[s.typeIc, on && { backgroundColor: RIDES }]}><Icon name={RIDE_TYPE_ICON[o.id]} size={22} color={on ? '#fff' : RIDES} /></View>
+            <View style={{ flex: 1 }}>
+              <Text style={s.typeName}>{o.name} <Text style={s.small}>· {r.seats(o.seats)}</Text></Text>
+              <Text style={s.small} numberOfLines={1}>{o.etaMinutes != null ? r.etaMin(o.etaMinutes) : r.noDrivers} · {o.description}</Text>
+            </View>
+            <Text style={s.typePrice}>{fmt(o.price + quote.stopsFee)}</Text>
+          </Pressable>
+        )
+      })}
+      {quote && quote.stopsFee > 0 ? <Text style={s.small}>{r.stopsFee(fmt(quote.stopsFee))}</Text> : null}
+
+      {home.offerFareEnabled ? (
+        <View style={s.segment}>
+          {(['fixed', 'offer'] as const).map((p) => (
+            <Pressable key={p} accessibilityRole="radio" accessibilityState={{ selected: pricing === p }} onPress={() => setPricing(p)} style={[s.segBtn, pricing === p && s.segOn]}>
+              <Text style={[s.segText, pricing === p && { color: '#fff' }]}>{p === 'fixed' ? r.upfront : r.offerFare}</Text>
+            </Pressable>
+          ))}
+        </View>
+      ) : null}
+      {pricing === 'fixed' ? <Text style={s.note}>{r.upfrontHint}</Text> : (
+        <View style={{ gap: 6 }}>
+          <Text style={s.note}>{r.offerHint}</Text>
           <View style={s.offerRow}>
             <Text style={s.m}>M</Text>
             <TextInput style={s.offer} value={offer} onChangeText={(v) => setOffer(v.replace(/[^\d.]/g, ''))} keyboardType="decimal-pad" maxLength={7}
               accessibilityLabel={r.yourOffer} placeholder={String(min)} placeholderTextColor={colors.muted} />
-            <Pressable onPress={() => { setDrop(null); setQuote(null); setOffer('') }}><Text style={s.link}>{r.change}</Text></Pressable>
-          </View>
-          <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
             {quote ? <Pressable onPress={() => setOffer(String(quote.suggestedFare))} style={s.pill}><Text style={s.pillText}>{r.suggested(fmt(quote.suggestedFare))}</Text></Pressable> : null}
-            <Text style={[s.small, fare > 0 && fare < min && { color: colors.danger }]}>{fare > 0 && fare < min ? r.belowMin(fmt(min)) : r.minimum(fmt(min), night)}</Text>
           </View>
-        </Card>
+          <Text style={[s.small, fare > 0 && fare < min && { color: colors.danger }]}>{fare > 0 && fare < min ? r.belowMin(fmt(min)) : r.minimum(fmt(min), quote?.night ?? home.night)}</Text>
+        </View>
       )}
 
-      <Text style={s.note}>{r.minHint(fmt(home.dayMinFare), fmt(home.nightMinFare))} {r.cashless}</Text>
+      <Text style={s.section}>{r.payWith}</Text>
+      <View style={s.chips}>
+        {PAY_METHODS.map((m) => (
+          <Pressable key={m} accessibilityRole="radio" accessibilityState={{ selected: payMethod === m }} onPress={() => setPayMethod(m)} style={[s.chip, payMethod === m && s.chipOn]}>
+            <Icon name={PAY_ICON[m]} size={15} color={payMethod === m ? '#fff' : RIDES} />
+            <Text style={[s.chipText, payMethod === m && { color: '#fff' }]}>{r.pay[m]}</Text>
+          </Pressable>
+        ))}
+      </View>
+      <Text style={s.note}>{payMethod === 'wallet_pin' ? r.payHint.wallet_pin(home.payAtEndMinutes) : r.payHint[payMethod]}</Text>
 
-      <SectionTitle title={r.recent} />
-      {home.recent.length ? (
-        <Card style={{ paddingVertical: 4 }}>
-          {home.recent.map((x, i, arr) => (
-            <ListRow key={x.id} last={i === arr.length - 1} onPress={() => router.push({ pathname: '/rides/[id]', params: { id: x.id } })}
-              left={<View style={s.recentIc}><Icon name="car" size={18} color={RIDES} /></View>}
-              title={`${x.pickup.name} → ${x.drop.name}`} subtitle={`${r.status[x.status]} · ${new Date(x.createdAt).toLocaleDateString()}`}
-              right={<Text style={s.fare}>{fmt(x.fare)}</Text>} />
-          ))}
-        </Card>
-      ) : <Text style={s.empty}>{r.noRecent}</Text>}
+      <Text style={s.section}>{r.when}</Text>
+      <View style={s.chips}>
+        {RIDE_WHENS.map((w) => (
+          <Pressable key={String(w)} accessibilityRole="radio" accessibilityState={{ selected: when === w }} onPress={() => setWhen(w)} style={[s.chip, when === w && s.chipOn]}>
+            <Text style={[s.chipText, when === w && { color: '#fff' }]}>{w === 'now' ? r.now : w === 30 ? r.in30 : w === 60 ? r.in60 : w === 120 ? r.in120 : r.tomorrow7}</Text>
+          </Pressable>
+        ))}
+      </View>
+      {when !== 'now' ? <Text style={s.note}>{r.findingFrom(home.scheduleLeadMinutes)}</Text> : null}
+
+      <Pressable accessibilityRole="checkbox" accessibilityState={{ checked: forSomeone }} onPress={() => setForSomeone(!forSomeone)} style={s.fromRow}>
+        <Icon name={forSomeone ? 'checkbox' : 'square-outline'} size={20} color={RIDES} />
+        <Text style={[s.small, { flex: 1, color: colors.text }]}>{r.forSomeone}</Text>
+      </Pressable>
+      {forSomeone ? (
+        <>
+          <TextInput style={s.input} value={riderName} onChangeText={setRiderName} placeholder={r.riderName} placeholderTextColor={colors.muted} accessibilityLabel={r.riderName} maxLength={60} />
+          <Text style={s.note}>{r.riderHint}</Text>
+        </>
+      ) : null}
+
+      <Button label={busy ? '…' : (when === 'now' ? r.request : r.book)(fmt(fare + (quote?.stopsFee ?? 0)))} onPress={request}
+        disabled={!ok || busy} style={{ marginTop: 4, backgroundColor: RIDES }} />
+    </View>
+  )
+
+  return (
+    <Screen scroll={false} style={{ maxWidth: undefined }}>
+      <View style={StyleSheet.absoluteFill}>
+        <RideMap pins={pins} onCenter={mode === 'pin' ? setPinAt : undefined} fitKey={`${mode}-${drop?.lat ?? ''}-${stopsKey}-${pickup?.lat ?? ''}`}
+          padBottom={mode === 'options' ? 420 : 300} style={{ flex: 1, height: undefined, borderRadius: 0 }} />
+      </View>
+
+      {mode !== 'search' ? (
+        <View style={s.top}>
+          <Pressable accessibilityRole="button" accessibilityLabel={t.common.back} onPress={() => (mode === 'home' ? (router.canGoBack() ? router.back() : router.replace('/')) : setMode(mode === 'pin' ? 'search' : 'home'))} style={s.round}>
+            <Icon name="arrow-back" size={20} color={colors.text} />
+          </Pressable>
+          <Text style={s.title}>{r.title}</Text>
+          <Pressable accessibilityRole="button" onPress={() => router.push('/rides/driver')} style={s.drive}>
+            <Icon name="car-sport" size={16} color="#fff" /><Text style={s.driveText}>{r.drive}</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      <View style={[s.sheet, sheetTop != null ? { top: sheetTop } : { maxHeight: mode === 'options' ? '72%' : '60%' }]}>
+        <View style={s.grab} />
+        <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ paddingBottom: insets.bottom + 16 }} showsVerticalScrollIndicator={false}>
+          {mode === 'search' ? searchSheet : mode === 'pin' ? pinSheet : mode === 'options' ? optionsSheet : homeSheet}
+        </ScrollView>
+      </View>
+
+      <Sheet visible={contactOpen} title={r.contact} onClose={() => setContactOpen(false)} typing>
+        <Text style={s.note}>{r.contactHint}</Text>
+        <TextInput style={[s.input, { marginTop: 8 }]} value={contact.name} onChangeText={(v) => setContact({ ...contact, name: v })} placeholder={r.contactName} placeholderTextColor={colors.muted} accessibilityLabel={r.contactName} maxLength={60} />
+        <TextInput style={[s.input, { marginTop: 8 }]} value={contact.msisdn} onChangeText={(v) => setContact({ ...contact, msisdn: v.replace(/[^\d+ ]/g, '') })} placeholder={r.contactPhone} placeholderTextColor={colors.muted}
+          accessibilityLabel={r.contactPhone} keyboardType="phone-pad" maxLength={20} />
+        <Button label={r.contactSave} onPress={() => saveContact()} disabled={contact.name.trim().length < 2 || contact.msisdn.replace(/\D/g, '').length < 8} style={{ backgroundColor: RIDES }} />
+        {home.trustedContact ? <Button label={r.contactRemove} variant="ghost" onPress={() => saveContact(true)} /> : null}
+      </Sheet>
     </Screen>
   )
 }
 
-function PointRow({ color, label, value, action, onAction }: { color: string; label: string; value: string; action: string; onAction: () => void }) {
+function PlaceRow({ icon, title, subtitle, onPress, accent }: { icon: IconName; title: string; subtitle?: string; onPress: () => void; accent?: boolean }) {
   return (
-    <View style={s.point}>
-      <View style={[s.dot, { backgroundColor: color }]} />
+    <Pressable accessibilityRole="button" onPress={onPress} style={s.placeRow}>
+      <View style={[s.placeIc, accent && { backgroundColor: RIDES }]}><Icon name={icon} size={18} color={accent ? '#fff' : RIDES} /></View>
       <View style={{ flex: 1 }}>
-        <Text style={s.pointLabel}>{label}</Text>
-        <Text style={s.pointValue} numberOfLines={1}>{value}</Text>
+        <Text style={s.placeTitle} numberOfLines={1}>{title}</Text>
+        {subtitle ? <Text style={s.small} numberOfLines={1}>{subtitle}</Text> : null}
       </View>
-      <Pressable accessibilityRole="button" onPress={onAction} hitSlop={8}><Text style={s.link}>{action}</Text></Pressable>
+    </Pressable>
+  )
+}
+
+function RouteRow({ color, label, value, onPress, onRemove, removeLabel }: { color: string; label: string; value: string; onPress: () => void; onRemove?: () => void; removeLabel?: string }) {
+  return (
+    <View style={s.routeRow}>
+      <View style={[s.dot, { backgroundColor: color }]} />
+      <Pressable accessibilityRole="button" accessibilityLabel={`${label}: ${value}`} onPress={onPress} style={{ flex: 1 }}>
+        <Text style={s.routeLabel}>{label}</Text>
+        <Text style={s.routeValue} numberOfLines={1}>{value}</Text>
+      </Pressable>
+      {onRemove ? <Pressable accessibilityRole="button" accessibilityLabel={removeLabel} onPress={onRemove} hitSlop={8}><Icon name="close" size={18} color={colors.muted} /></Pressable> : null}
     </View>
   )
 }
 
+const shadow = { elevation: 6, shadowColor: '#000', shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: 2 } }
 const s = StyleSheet.create({
-  footer: { paddingHorizontal: 16, paddingBottom: 20 },
-  drive: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: RIDES, paddingHorizontal: 12, paddingVertical: 7, borderRadius: radius.pill },
+  top: { position: 'absolute', top: 8, left: 12, right: 12, flexDirection: 'row', alignItems: 'center', gap: 10 },
+  round: { width: 40, height: 40, borderRadius: 20, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center', ...shadow },
+  title: { flex: 1, fontSize: 18, fontWeight: '800', color: colors.text, textShadowColor: '#fff', textShadowRadius: 6 },
+  drive: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: RIDES, paddingHorizontal: 12, paddingVertical: 9, borderRadius: radius.pill, ...shadow },
   driveText: { color: '#fff', fontWeight: '700', fontSize: 13 },
-  current: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: RIDES },
+  sheet: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: colors.surface, borderTopLeftRadius: 22, borderTopRightRadius: 22, paddingHorizontal: 16, paddingTop: 8, ...shadow },
+  grab: { alignSelf: 'center', width: 40, height: 4, borderRadius: 2, backgroundColor: colors.border, marginBottom: 10 },
+  sheetTitle: { fontSize: 17, fontWeight: '800', color: colors.text },
+  whereTo: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: colors.bg, borderRadius: radius.md, paddingHorizontal: 14, paddingVertical: 15 },
+  whereToText: { fontSize: 18, fontWeight: '800', color: colors.text },
+  fromRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  searchHead: { flexDirection: 'row', alignItems: 'center', gap: 10, marginBottom: 6 },
+  searchBox: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: colors.bg, borderRadius: radius.md, paddingHorizontal: 12 },
+  searchInput: { flex: 1, fontSize: 16, color: colors.text, paddingVertical: 12 },
+  placeRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 10 },
+  placeIc: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.primarySoft, alignItems: 'center', justifyContent: 'center' },
+  placeTitle: { fontSize: 15, fontWeight: '700', color: colors.text },
+  current: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: RIDES, borderRadius: radius.md, padding: 14 },
   currentTitle: { color: '#fff', fontWeight: '800', fontSize: 15 },
-  currentSub: { color: '#D1D5DB', fontSize: 13, marginTop: 2 },
-  hint: { textAlign: 'center', color: colors.muted, fontSize: 13 },
-  point: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  currentSub: { color: '#E9DDFB', fontSize: 13, marginTop: 2 },
+  debt: { flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#FDECEC', borderRadius: radius.md, padding: 12 },
+  debtTitle: { fontSize: 14, fontWeight: '800', color: colors.danger },
+  debtBtn: { backgroundColor: colors.danger, borderRadius: radius.pill, paddingHorizontal: 12, paddingVertical: 7 },
+  debtBtnText: { color: '#fff', fontWeight: '700', fontSize: 13 },
+  route: { backgroundColor: colors.bg, borderRadius: radius.md, padding: 12, gap: 10 },
+  routeRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  routeLabel: { fontSize: 11.5, color: colors.muted },
+  routeValue: { fontSize: 15, fontWeight: '700', color: colors.text },
+  addStop: { flexDirection: 'row', alignItems: 'center', gap: 6, marginLeft: 22 },
   dot: { width: 12, height: 12, borderRadius: 6 },
-  pointLabel: { fontSize: 12, color: colors.muted },
-  pointValue: { fontSize: 15, fontWeight: '700', color: colors.text },
-  sep: { height: StyleSheet.hairlineWidth, backgroundColor: colors.border, marginLeft: 24 },
-  link: { color: colors.primary, fontWeight: '700', fontSize: 13 },
-  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, maxWidth: 220 },
+  type: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: radius.md, borderWidth: 1.5, borderColor: colors.border },
+  typeOn: { borderColor: RIDES, backgroundColor: '#F4EEFC' },
+  typeIc: { width: 44, height: 44, borderRadius: 22, backgroundColor: '#F4EEFC', alignItems: 'center', justifyContent: 'center' },
+  typeName: { fontSize: 15.5, fontWeight: '800', color: colors.text },
+  typePrice: { fontSize: 17, fontWeight: '800', color: colors.text },
+  segment: { flexDirection: 'row', backgroundColor: colors.bg, borderRadius: radius.pill, padding: 3 },
+  segBtn: { flex: 1, paddingVertical: 9, borderRadius: radius.pill, alignItems: 'center' },
+  segOn: { backgroundColor: RIDES },
+  segText: { fontWeight: '700', fontSize: 13.5, color: colors.text },
+  section: { fontSize: 13, fontWeight: '700', color: colors.muted, marginTop: 4 },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border, maxWidth: 240 },
+  chipOn: { backgroundColor: RIDES, borderColor: RIDES },
   chipText: { fontSize: 13.5, fontWeight: '600', color: colors.text },
   small: { fontSize: 13, color: colors.muted },
-  label: { fontSize: 13, fontWeight: '600', color: colors.muted, marginTop: 4 },
+  link: { color: RIDES, fontWeight: '700', fontSize: 13 },
+  note: { fontSize: 12.5, color: colors.muted, lineHeight: 18 },
+  empty: { color: colors.muted, textAlign: 'center', marginVertical: 12 },
+  input: { borderWidth: 1.5, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: 14, paddingVertical: 12, fontSize: 15, color: colors.text, backgroundColor: colors.surface },
   offerRow: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1.5, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: 14 },
   m: { fontSize: 24, fontWeight: '800', color: colors.muted },
   offer: { flex: 1, fontSize: 26, fontWeight: '800', color: colors.text, paddingVertical: 10 },
   pill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.primarySoft },
   pillText: { color: colors.primary, fontWeight: '700', fontSize: 12.5 },
-  note: { fontSize: 12.5, color: colors.muted, lineHeight: 18 },
-  recentIc: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.border, alignItems: 'center', justifyContent: 'center' },
-  fare: { fontSize: 14.5, fontWeight: '700', color: colors.text },
-  empty: { color: colors.muted, textAlign: 'center', marginVertical: 12 },
 })

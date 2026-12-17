@@ -39,7 +39,7 @@ interface Target {
 }
 
 /**
- * Send abroad (remittance): country → how the recipient receives it (mobile wallet, bank, cash pick-up) → their details
+ * Remittance (send money abroad): country → how the recipient receives it (mobile wallet, bank, cash pick-up) → their details
  * → amount, fee, exchange rate and what they receive → PIN. Countries, rates, fees and limits come from the portal.
  */
 export default function Remit() {

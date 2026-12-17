@@ -55,6 +55,7 @@ import { rideRoutes } from './routes/rides'
 import { stayRoutes } from './routes/stays'
 import { foodRoutes } from './routes/food'
 import { floatRoutes } from './routes/float'
+import { ussdMigrationRoutes } from './routes/ussdMigration'
 import { createMarketSweeper } from './services/marketplace'
 import { createLoyaltySweeper } from './services/loyalty'
 import { AppStoreStats, GooglePlayStats, type StoreSource } from './gateways/stores'
@@ -371,6 +372,7 @@ export async function buildApp(opts: { config: Config; db: Db; logger?: boolean 
   await stayRoutes(app, ctx)
   await foodRoutes(app, ctx)
   await floatRoutes(app, ctx)
+  await ussdMigrationRoutes(app, ctx)
   await staffRoutes(app, ctx)
 
   app.addHook('onClose', async () => {

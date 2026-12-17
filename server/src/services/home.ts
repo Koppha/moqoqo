@@ -9,6 +9,7 @@ import { iso, isoOrNull } from '../lib/time'
 import { postToInbox } from './inbox'
 import { setSetting } from './maintenance'
 import type { UserRow } from './users'
+import { nudgeBanners } from './ussdMigration'
 
 interface OfferRow {
   id: string; title: Offer['title']; body: Offer['body']; cta: Offer['cta']; image: string | null; color: string; target: string | null
@@ -66,7 +67,8 @@ export async function setLayout(q: Queryable, layout: HomeLayout): Promise<HomeL
 }
 
 export async function homeContent(q: Queryable, u: UserRow): Promise<HomeContent> {
-  return { layout: await getLayout(q), offers: await offersFor(q, u, 'home') }
+  // A customer's own nudges (USSD → App migration) come before the portal's banners.
+  return { layout: await getLayout(q), offers: [...(await nudgeBanners(q, u)), ...(await offersFor(q, u, 'home'))] }
 }
 
 // ---------- portal ----------

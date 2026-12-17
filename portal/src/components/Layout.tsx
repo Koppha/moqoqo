@@ -54,6 +54,7 @@ const GROUPS: { key: string; label: string; items: NavItem[] }[] = [
     { to: '/sign-ins', label: 'Sign-in monitoring', icon: 'shield' },
     { to: '/ai-governance', label: 'AI governance', icon: 'shield' },
     { to: '/float', label: 'Float Optimizer', icon: 'trend' },
+    { to: '/app-migration', label: 'USSD to App migration', icon: 'trend' },
     { to: '/audit', label: 'Audit log', icon: 'audit' },
   ] },
   { key: 'support', label: 'Support', items: [

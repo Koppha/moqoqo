@@ -8,6 +8,7 @@ import { ensureDemoEvents } from './services/tickets'
 import { ensureDemoDriver } from './services/rides'
 import { ensureDemoStays } from './services/stays'
 import { ensureDemoFood } from './services/food'
+import { ensureDemoKfc } from './services/foodDemoKfc'
 
 export interface Server extends BuiltApp {
   db: Db
@@ -30,6 +31,7 @@ export async function createServer(config: Config, opts: { logger?: boolean } & 
       if (config.seed) await ensureDemoDriver(q)
       if (config.seed) await ensureDemoStays(q)
       if (config.seed) await ensureDemoFood(q)
+      if (config.seed) await ensureDemoKfc(q)
       const admin = await ensureFirstAdmin(q, { email: config.adminEmail, password: config.adminPassword })
       if (admin?.generatedPassword) {
         // Printed once, straight to the console (not the structured log), and never stored in clear.

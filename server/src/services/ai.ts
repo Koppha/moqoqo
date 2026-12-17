@@ -30,6 +30,13 @@ export const MODEL_DEFAULTS: Record<ConfigurableModel, { mode: AiModelMode; para
       shortfallHours: 6, paydayUpliftPct: 130, holidayUpliftPct: 120, targetHour: 7, sweepMinutes: 30,
     },
   },
+  app_migration: {
+    mode: 'active',
+    params: {
+      lookbackDays: 30, highAt: 60, mediumAt: 35, nudgeMedium: 1, holdoutPct: 10, maxPerWeek: 2, cooldownHours: 48, reminderHours: 72,
+      validDays: 7, lowBalance: 20, moneyInMin: 100, quietStart: 20, quietEnd: 7, sweepMinutes: 15,
+    },
+  },
 }
 
 export interface ModelConfig { key: ConfigurableModel; version: number; mode: AiModelMode; params: Record<string, number> }

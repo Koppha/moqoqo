@@ -46,6 +46,7 @@ import type { BillCategory, BillCategoryBody,
   Branding,
   BrandingBody,
   MiniAppIconBody,
+  MiniAppNewBody,
   MiniAppIconId,
   AdminLoginBody,
   AdminServiceRequest,
@@ -73,8 +74,11 @@ import type { BillCategory, BillCategoryBody,
   BundleNodeBody,
   LoyaltyOffer,
   AdminRide,
+  AdminRideAlert,
+  AdminRideDebt,
   AdminRideDriver,
   AdminRideReport,
+  RideType,
   RideSettings,
   AdminFoodOrder,
   AdminFoodRestaurant,
@@ -145,6 +149,10 @@ import type { BillCategory, BillCategoryBody,
   ContactSettings,
 } from '../../shared/api'
 import type { AdminTicketEvent, TicketCheckResult, TicketEventBody, TicketReport, TicketSettings, TicketsSummary, TicketTierBody } from '../../shared/api'
+import type {
+  AppCampaign, AppCampaignBody, AppMigrationCustomer, AppMigrationSettings, AppMigrationSettingsBody, AppMigrationSummary, AppNudge, AppPersona, NudgeChannel, NudgeStatus,
+  PropensityBand, UssdEventBody,
+} from '../../shared/api'
 import type { StayAdminProperty, StayBooking, StayPropertyBody, StayReview, StayRoom, StayRoomBody, StaySettings, StaySummary } from '../../shared/api'
 
 /** Empty string = same origin as the portal (served behind the same proxy as the API). */
@@ -503,10 +511,18 @@ export const api = {
     settings: () => request<RideSettings>('GET', `${A}/rides/settings`),
     saveSettings: (body: RideSettings) => request<RideSettings>('PUT', `${A}/rides/settings`, { body }),
     drivers: (status?: string) => request<{ items: AdminRideDriver[]; counts: Record<string, number> }>('GET', `${A}/rides/drivers`, { query: { status } }),
-    decide: (userId: string, body: { status: 'approved' | 'rejected' | 'suspended'; note?: string }) => request<AdminRideDriver>('POST', `${A}/rides/drivers/${encodeURIComponent(userId)}/decision`, { body }),
+    decide: (userId: string, body: { status: 'approved' | 'rejected' | 'suspended'; note?: string; types?: RideType[] }) => request<AdminRideDriver>('POST', `${A}/rides/drivers/${encodeURIComponent(userId)}/decision`, { body }),
     file: (userId: string, which: 'licence' | 'disc') => requestBlob(`${A}/rides/drivers/${encodeURIComponent(userId)}/files/${which}`),
+    itemFile: (userId: string, key: string) => requestBlob(`${A}/rides/drivers/${encodeURIComponent(userId)}/items/${encodeURIComponent(key)}/file`),
+    rejectItem: (userId: string, key: string, reason: string) =>
+      request<{ ok: true }>('POST', `${A}/rides/drivers/${encodeURIComponent(userId)}/items/${encodeURIComponent(key)}/reject`, { body: { reason } }),
     trips: (q: { status?: string; page?: number }) => request<Page<AdminRide> & { counts: Record<string, number> }>('GET', `${A}/rides/trips`, { query: { ...q } }),
     cancelTrip: (id: string, reason: string) => request<{ ok: true }>('POST', `${A}/rides/trips/${encodeURIComponent(id)}/cancel`, { body: { reason } }),
+    refundTrip: (id: string, amount: number, reason: string) => request<{ ok: true }>('POST', `${A}/rides/trips/${encodeURIComponent(id)}/refund`, { body: { amount, reason } }),
+    alerts: (status?: string) => request<AdminRideAlert[]>('GET', `${A}/rides/alerts`, { query: { status } }),
+    closeAlert: (id: string, resolution: string) => request<{ ok: true }>('POST', `${A}/rides/alerts/${encodeURIComponent(id)}/close`, { body: { resolution } }),
+    debts: (status?: string) => request<AdminRideDebt[]>('GET', `${A}/rides/debts`, { query: { status } }),
+    waiveDebt: (id: string, note: string) => request<{ ok: true }>('POST', `${A}/rides/debts/${encodeURIComponent(id)}/waive`, { body: { note } }),
     reports: (status?: string) => request<AdminRideReport[]>('GET', `${A}/rides/reports`, { query: { status } }),
     closeReport: (id: string, resolution: string) => request<{ ok: true }>('POST', `${A}/rides/reports/${encodeURIComponent(id)}/close`, { body: { resolution } }),
   },
@@ -592,6 +608,19 @@ export const api = {
     setAgent: (id: string, body: FloatAgentSettingsBody) => request<FloatAgentDetail>('PUT', `${A}/float/agents/${encodeURIComponent(id)}`, { body }),
     settings: () => request<FloatSettings>('GET', `${A}/float/settings`),
     saveSettings: (body: FloatSettingsBody) => request<FloatSettings>('PUT', `${A}/float/settings`, { body }),
+  },
+  appMigration: {
+    summary: () => request<AppMigrationSummary>('GET', `${A}/app-migration/summary`),
+    customers: (q: { band?: PropensityBand | ''; query?: string; page?: number; pageSize?: number }) => request<Page<AppPersona>>('GET', `${A}/app-migration/customers`, { query: { ...q } }),
+    customer: (id: string) => request<AppMigrationCustomer>('GET', `${A}/app-migration/customers/${encodeURIComponent(id)}`),
+    nudges: (q: { status?: NudgeStatus | ''; channel?: NudgeChannel | ''; page?: number; pageSize?: number }) => request<Page<AppNudge>>('GET', `${A}/app-migration/nudges`, { query: { ...q } }),
+    campaigns: () => request<AppCampaign[]>('GET', `${A}/app-migration/campaigns`),
+    createCampaign: (body: AppCampaignBody) => request<AppCampaign>('POST', `${A}/app-migration/campaigns`, { body }),
+    saveCampaign: (id: string, body: AppCampaignBody) => request<AppCampaign>('PUT', `${A}/app-migration/campaigns/${encodeURIComponent(id)}`, { body }),
+    settings: () => request<AppMigrationSettings>('GET', `${A}/app-migration/settings`),
+    saveSettings: (body: AppMigrationSettingsBody) => request<AppMigrationSettings>('PUT', `${A}/app-migration/settings`, { body }),
+    addUssd: (body: UssdEventBody) => request<{ recorded: number; nudges: number }>('POST', `${A}/app-migration/ussd-events`, { body }),
+    run: () => request<{ evaluated: number; nudges: number }>('POST', `${A}/app-migration/run`),
   },
   ai: {
     models: () => request<AiModel[]>('GET', `${A}/ai/models`),
@@ -689,6 +718,7 @@ export const api = {
     put: (body: BrandingBody) => request<Branding>('PUT', `${A}/branding`, { body }),
     upload: (body: AssetUploadBody) => request<Asset>('POST', `${A}/assets`, { body }),
     miniAppIcon: (id: MiniAppIconId, body: MiniAppIconBody) => request<Branding>('PUT', `${A}/branding/mini-apps/${id}`, { body }),
+    miniAppNew: (id: MiniAppIconId, body: MiniAppNewBody) => request<Branding>('PUT', `${A}/branding/mini-apps/${id}/new`, { body }),
   },
 
   services: {

@@ -43,6 +43,8 @@ export interface Config {
     verifyPins: boolean
     callbackSecret: string | null
   }) | null
+  /** Shared secret EcoCash's USSD platform sends (x-ussd-token) with USSD usage events; null = the hook is off. */
+  ussdEventsToken: string | null
   /** ETL's Mekhatlo societies system through its external proxy; null = societies kept on this server. */
   etlSocieties: (EtlSocietiesConfig & { approvalPin: 'mekhatlo' | 'ecocash'; allowWrites: boolean }) | null
   /** Google Play Console installs reports (App analytics downloads); null until its key is set. */
@@ -157,6 +159,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
           }
         })()
       : null,
+    ussdEventsToken: env.USSD_EVENTS_TOKEN?.trim() || null,
     etlSocieties: env.ETL_SOCIETIES_URL?.trim()
       ? {
           url: env.ETL_SOCIETIES_URL.trim(),

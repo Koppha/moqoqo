@@ -1,25 +1,32 @@
 import { router, useLocalSearchParams } from 'expo-router'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
-import { RIDE_REPORT_REASONS, type Ride, type RideReportReason } from '../../../shared/api'
+import { ActivityIndicator, Alert, Image, Linking, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native'
+import { RIDE_REPORT_REASONS, type Ride, type RideMessage, type RideReportReason } from '../../../shared/api'
 import { RideMap, type RidePin } from '../../components/RideMap'
 import { Sheet, SheetOption } from '../../components/Sheet'
-import { Avatar, Button, Card, Header, Icon, Screen } from '../../components/ui'
+import { Avatar, Button, Card, Header, Icon, type IconName, Screen } from '../../components/ui'
 import { useT } from '../../i18n'
 import { api } from '../../lib/api'
 import { fmt } from '../../lib/format'
-import { ACTIVE_RIDE, directionsUrl, km, minutesUntil, RIDES } from '../../lib/rides'
+import { useHere } from '../../lib/places'
+import { ACTIVE_RIDE, authedImage, directionsUrl, km, minutesUntil, RIDES, shareLink, timeLabel } from '../../lib/rides'
 import { useDialogs } from '../../state/Dialogs'
 import { useMoqoqo } from '../../state/useMoqoqo'
 import { colors, radius } from '../../theme'
 
-/** One ride, for the passenger or the driver: live status (polled every 3 s while active), the map, and what to do next. */
+const TIPS = [10, 20, 50]
+
+/**
+ * One ride, for the passenger or the driver: live status (polled every 3 s while active), the map, the driver card with
+ * the car photo, masked chat, share trip, SOS, then payment at the end, the receipt, tip, rating and reports.
+ */
 export default function RideScreen() {
   const { id } = useLocalSearchParams<{ id: string }>()
   const t = useT()
   const r = t.rides
   const { fail, toast, state } = useMoqoqo()
   const { askAmount, askPin } = useDialogs()
+  const { here } = useHere()
   const [ride, setRide] = useState<Ride | null>(null)
   const [busy, setBusy] = useState(false)
   const [code, setCode] = useState('')
@@ -28,27 +35,45 @@ export default function RideScreen() {
   const [reporting, setReporting] = useState(false)
   const [reason, setReason] = useState<RideReportReason | null>(null)
   const [detail, setDetail] = useState('')
+  const [chatOpen, setChatOpen] = useState(false)
+  const [messages, setMessages] = useState<RideMessage[]>([])
+  const [text, setText] = useState('')
+  const [, tick] = useState(0)
 
   const load = useCallback(() => api<Ride>(`/v1/rides/${id}`).then(setRide), [id])
   useEffect(() => {
     load().catch(fail)
   }, [load, fail])
-  const active = !!ride && ACTIVE_RIDE.includes(ride.status)
+  const active = !!ride && (ACTIVE_RIDE.includes(ride.status) || ride.paymentStatus === 'awaiting_pin' || ride.paymentStatus === 'pending')
   useEffect(() => {
     if (!active) return
-    const timer = setInterval(() => { load().catch(() => {}) }, 3000)
+    const timer = setInterval(() => { load().catch(() => {}) ; tick((n) => n + 1) }, 3000)
     return () => clearInterval(timer)
   }, [active, load])
 
+  // Chat: only while the sheet is open (polled every 4 s).
+  useEffect(() => {
+    if (!chatOpen) return
+    let alive = true
+    const poll = () => api<RideMessage[]>(`/v1/rides/${id}/messages`).then((m) => alive && setMessages(m)).catch(() => {})
+    poll()
+    const timer = setInterval(poll, 4000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [chatOpen, id])
+
   const pins = useMemo(() => {
     if (!ride) return []
-    const p: RidePin[] = [{ ...ride.pickup, kind: 'pickup', label: ride.pickup.name }, { ...ride.drop, kind: 'drop', label: ride.drop.name }]
+    const p: RidePin[] = [{ ...ride.pickup, kind: 'pickup', label: ride.pickup.name }]
+    ride.stops.forEach((x) => p.push({ ...x, kind: 'stop', label: x.name }))
+    p.push({ ...ride.drop, kind: 'drop', label: ride.drop.name })
     if (ride.driver?.position) p.push({ ...ride.driver.position, kind: 'driver', label: ride.driver.vehicle.plate })
     return p
   }, [ride])
 
   if (!ride) return <Screen><Header title={r.title} /><ActivityIndicator color={RIDES} style={{ marginTop: 32 }} /></Screen>
   const driver = ride.as === 'driver'
+  const live = ACTIVE_RIDE.includes(ride.status)
+  const matched = ['accepted', 'arrived', 'in_trip'].includes(ride.status)
 
   const act = async (path: string, body: unknown = {}, done?: string) => {
     setBusy(true)
@@ -68,9 +93,45 @@ export default function RideScreen() {
   const raise = async () => {
     const amount = await askAmount({ title: r.raiseTitle, balance: state.balance, initial: ride.fare + 10, recipient: { name: r.title, subtitle: `${ride.pickup.name} → ${ride.drop.name}`, icon: 'car' } })
     if (!amount || amount <= ride.fare) return
-    const pin = await askPin({ label: r.raiseLabel(fmt(amount - ride.fare)), amount: amount - ride.fare })
-    if (!pin) return
-    await act('fare', { fare: amount, pin })
+    await act('fare', { fare: amount })
+  }
+
+  const payEnd = async () => {
+    const pin = await askPin({ label: r.payEndPin(fmt(ride.total)), amount: ride.total })
+    if (pin) await act('pay', { pin }, r.paidThanks)
+  }
+
+  const tip = async (preset?: number) => {
+    const amount = preset ?? await askAmount({ title: r.tip, balance: state.balance, recipient: { name: ride.driver?.name ?? r.title, subtitle: r.tipHint, icon: 'heart' } })
+    if (!amount) return
+    const pin = await askPin({ label: r.tipPin(fmt(amount)), amount })
+    if (pin) await act('tip', { amount, pin }, r.tipped(fmt(amount)))
+  }
+
+  const sos = () => Alert.alert(r.sosTitle, r.sosBody, [
+    { text: r.keep, style: 'cancel' },
+    { text: r.callPolice, onPress: () => Linking.openURL('tel:123') },
+    {
+      text: r.sosYes, style: 'destructive', onPress: async () => {
+        try {
+          const res = await api<{ ok: true; contactTold: boolean }>(`/v1/rides/${ride.id}/sos`, { body: { at: here ?? undefined } })
+          toast(r.sosSent(res.contactTold))
+        } catch (e) { fail(e) }
+      },
+    },
+  ])
+
+  const share = () => {
+    if (ride.sharePath) Share.share({ message: r.shareText(shareLink(ride.sharePath)) }).catch(() => {})
+  }
+
+  const send = async (msg: string) => {
+    const body = msg.trim()
+    if (!body) return
+    try {
+      setMessages(await api<RideMessage[]>(`/v1/rides/${ride.id}/messages`, { body: { text: body } }))
+      setText('')
+    } catch (e) { fail(e) }
   }
 
   const report = async () => {
@@ -86,26 +147,39 @@ export default function RideScreen() {
     }
   }
 
+  const cancel = () => {
+    const cost = ride.cancelCostNow ?? 0
+    confirm(r.cancelTitle, cost > 0 ? r.cancelCosts(fmt(cost)) : r.cancelFree, r.cancelYes, () => act('cancel', {}))
+  }
+
   const title = driver ? r.driverStatus[ride.status] : r.status[ride.status]
+  const done = ride.status === 'completed'
+  const payDue = ride.payDueAt ? minutesUntil(ride.payDueAt) : 0
+  const lines: [string, number][] = [
+    [r.fare, ride.fare], [r.stopsLine, ride.stopsFee], [r.waitingLine, ride.waiting], [r.tipLine, ride.tip], [r.cancelFeeLine, ride.cancelFee],
+  ]
 
   return (
     <Screen style={{ gap: 12 }}>
-      <Header title={ride.reference} />
-      <RideMap pins={pins} style={{ height: 240 }} />
+      <Header title={ride.reference} right={!driver && (matched || ride.status === 'requested') ? (
+        <Pressable accessibilityRole="button" accessibilityLabel={r.sos} onPress={sos} style={s.sos}><Text style={s.sosText}>{r.sos}</Text></Pressable>
+      ) : undefined} />
+      <RideMap pins={pins} style={{ height: 240 }} fitKey={ride.status} />
 
       <Card style={{ gap: 6 }}>
         <Text style={s.status}>{title}</Text>
+        {ride.status === 'scheduled' && ride.scheduledFor ? <Text style={s.small}>{r.bookedFor(timeLabel(ride.scheduledFor))}</Text> : null}
         {!driver && ride.status === 'requested' ? <Text style={s.small}>{r.expiresIn(minutesUntil(ride.expiresAt))}</Text> : null}
         {!driver && ride.status === 'accepted' && ride.driver?.etaMinutes ? <Text style={s.small}>{r.eta(ride.driver.etaMinutes)}</Text> : null}
-        <View style={s.route}>
-          <View style={[s.dot, { backgroundColor: colors.success }]} /><Text style={s.place} numberOfLines={1}>{ride.pickup.name}</Text>
-        </View>
-        <View style={s.route}>
-          <View style={[s.dot, { backgroundColor: colors.danger }]} /><Text style={s.place} numberOfLines={1}>{ride.drop.name}</Text>
-        </View>
-        <Text style={s.small}>{r.distance(km(ride.distanceKm))} · {fmt(ride.fare)}{driver && ride.payout != null ? ` · ${r.youGet(fmt(ride.payout))}` : ''}</Text>
-        {ride.status === 'cancelled' || ride.status === 'expired' ? <Text style={s.small}>{!driver ? r.fareBack(fmt(ride.fare)) : ''}{ride.cancelReason ? ` ${ride.cancelReason}` : ''}</Text> : null}
-        {!driver && ride.status === 'completed' ? <Text style={s.small}>{r.paid(fmt(ride.fare))}</Text> : null}
+        <RouteLine color={colors.success} text={ride.pickup.name} />
+        {ride.stops.map((x, i) => <RouteLine key={i} color={colors.warn} text={`${r.stop(i + 1)}: ${x.name}`} />)}
+        <RouteLine color={colors.danger} text={ride.drop.name} />
+        <Text style={s.small}>
+          {r.distance(km(ride.distanceKm), ride.durationMin ?? 0)} · {fmt(ride.total)} · {r.pay[ride.payMethod]}
+          {driver && ride.payout != null ? ` · ${r.youGet(fmt(ride.payout))}` : ''}
+        </Text>
+        {ride.riderName ? <Text style={s.small}>{r.riderFor(ride.riderName)}</Text> : null}
+        {ride.cancelReason ? <Text style={s.small}>{ride.cancelReason}</Text> : null}
       </Card>
 
       {/* The passenger's code: the driver needs it to start the trip. */}
@@ -117,38 +191,55 @@ export default function RideScreen() {
         </Card>
       ) : null}
 
+      {/* Driver card: who and which car (the front photo with the plate). Never the driver's documents. */}
       {!driver && ride.driver ? (
-        <Card style={s.person}>
-          <Avatar name={ride.driver.name} size={52} photo={ride.driver.photo} />
-          <View style={{ flex: 1 }}>
-            <Text style={s.name}>{ride.driver.name}</Text>
-            <Text style={s.small}>{ride.driver.vehicle.colour} {ride.driver.vehicle.make} {ride.driver.vehicle.model}</Text>
-            <Text style={s.small}>{ride.driver.rating != null ? r.rating(ride.driver.rating.toFixed(1), ride.driver.trips) : r.newDriver}</Text>
+        <Card style={{ gap: 10 }}>
+          {ride.driver.carPhoto && (matched || ride.status === 'completed') ? (
+            <View>
+              <Image source={authedImage(ride.driver.carPhoto)} style={s.carPhoto} resizeMode="cover" accessibilityLabel={r.carPhoto} />
+              <Text style={[s.small, { marginTop: 6 }]}>{r.checkCar}</Text>
+            </View>
+          ) : null}
+          <View style={s.person}>
+            <Avatar name={ride.driver.name} size={52} photo={ride.driver.photo} />
+            <View style={{ flex: 1 }}>
+              <Text style={s.name}>{ride.driver.name}</Text>
+              <Text style={s.small}>{ride.driver.vehicle.colour} {ride.driver.vehicle.make} {ride.driver.vehicle.model}</Text>
+              <Text style={s.small}>{ride.driver.rating != null ? r.rating(ride.driver.rating.toFixed(1), ride.driver.trips) : r.newDriver}</Text>
+            </View>
+            <Text style={s.plate}>{ride.driver.vehicle.plate}</Text>
           </View>
-          <Text style={s.plate}>{ride.driver.vehicle.plate}</Text>
-        </Card>
-      ) : null}
-
-      {driver && ride.passenger ? (
-        <Card style={s.person}>
-          <Avatar name={ride.passenger.name} size={48} />
-          <View style={{ flex: 1 }}>
-            <Text style={s.name}>{ride.passenger.name}</Text>
-            {ride.passenger.rating != null ? <Text style={s.small}>★ {ride.passenger.rating.toFixed(1)}</Text> : null}
-          </View>
-          {active ? (
-            <Pressable accessibilityRole="button" style={s.nav} onPress={() => Linking.openURL(directionsUrl(ride.status === 'in_trip' ? ride.drop : ride.pickup))}>
-              <Icon name="navigate" size={16} color="#fff" /><Text style={s.navText}>{r.navigate}</Text>
-            </Pressable>
+          {matched ? (
+            <View style={s.actions}>
+              <Action icon="chatbubble-ellipses-outline" label={r.chat} onPress={() => setChatOpen(true)} />
+              {ride.sharePath ? <Action icon="share-social-outline" label={r.share} onPress={share} /> : null}
+            </View>
           ) : null}
         </Card>
       ) : null}
 
-      {/* What to do next */}
-      {!driver && ride.status === 'requested' ? <Button label={r.raise} icon="trending-up" variant="ghost" onPress={raise} disabled={busy} /> : null}
-      {!driver && ['requested', 'accepted', 'arrived'].includes(ride.status) ? (
-        <Button label={r.cancel} variant="ghost" onPress={() => confirm(r.cancelTitle, r.cancelBody, r.cancelYes, () => act('cancel', {}, r.fareBack(fmt(ride.fare))))} disabled={busy} />
+      {driver && ride.passenger ? (
+        <Card style={{ gap: 10 }}>
+          <View style={s.person}>
+            <Avatar name={ride.riderName ?? ride.passenger.name} size={48} />
+            <View style={{ flex: 1 }}>
+              <Text style={s.name}>{ride.riderName ?? ride.passenger.name}</Text>
+              {ride.passenger.rating != null ? <Text style={s.small}>★ {ride.passenger.rating.toFixed(1)}</Text> : null}
+            </View>
+            {live ? (
+              <Pressable accessibilityRole="button" style={s.nav} onPress={() => Linking.openURL(directionsUrl(ride.status === 'in_trip' ? ride.drop : ride.pickup))}>
+                <Icon name="navigate" size={16} color="#fff" /><Text style={s.navText}>{r.navigate}</Text>
+              </Pressable>
+            ) : null}
+          </View>
+          {matched ? <View style={s.actions}><Action icon="chatbubble-ellipses-outline" label={r.chat} onPress={() => setChatOpen(true)} /></View> : null}
+        </Card>
       ) : null}
+
+      {/* What to do next */}
+      {!driver && ride.status === 'requested' && ride.pricing === 'offer' ? <Button label={r.raise} icon="trending-up" variant="ghost" onPress={raise} disabled={busy} /> : null}
+      {!driver && ride.status === 'requested' && ride.sharePath ? <Button label={r.share} icon="share-social-outline" variant="ghost" onPress={share} /> : null}
+      {!driver && ['scheduled', 'requested', 'accepted', 'arrived'].includes(ride.status) ? <Button label={r.cancel} variant="ghost" onPress={cancel} disabled={busy} /> : null}
       {!driver && ride.status === 'expired' ? <Button label={r.tryAgain} onPress={() => router.replace('/rides')} style={{ backgroundColor: RIDES }} /> : null}
 
       {driver && ride.status === 'accepted' ? <Button label={r.arrivedBtn} onPress={() => act('arrived')} disabled={busy} style={{ backgroundColor: RIDES }} /> : null}
@@ -160,7 +251,7 @@ export default function RideScreen() {
           <Button label={r.start} onPress={() => act('start', { code })} disabled={busy || code.length !== 4} style={{ marginTop: 0, backgroundColor: RIDES }} />
         </Card>
       ) : null}
-      {driver && ride.status === 'in_trip' ? <Button label={r.complete} icon="flag" onPress={() => act('complete', {}, r.youGet(fmt(ride.payout ?? 0)))} disabled={busy} style={{ backgroundColor: colors.success }} /> : null}
+      {driver && ride.status === 'in_trip' ? <Button label={r.complete} icon="flag" onPress={() => act('complete', {})} disabled={busy} style={{ backgroundColor: colors.success }} /> : null}
       {driver && ['accepted', 'arrived'].includes(ride.status) ? (
         <Button label={r.cantMake} variant="ghost" onPress={() => confirm(r.cantMakeTitle, r.cantMakeBody, r.cantMake, async () => {
           try {
@@ -168,6 +259,45 @@ export default function RideScreen() {
             router.replace('/rides/driver')
           } catch (e) { fail(e) }
         })} disabled={busy} />
+      ) : null}
+
+      {/* Payment at the end of the trip */}
+      {!driver && ride.paymentStatus === 'awaiting_pin' ? (
+        <Card style={s.payCard}>
+          <Text style={s.payTitle}>{r.payEnd(fmt(ride.total))}</Text>
+          <Text style={s.payHint}>{r.payEndHint(payDue)}</Text>
+          <Button label={r.payEnd(fmt(ride.total))} onPress={payEnd} disabled={busy} variant="ghost" style={{ marginTop: 4 }} />
+        </Card>
+      ) : null}
+      {!driver && ride.paymentStatus === 'debt' ? <Card style={s.debt}><Text style={s.debtText}>{r.owedNote}</Text></Card> : null}
+      {driver && ride.status === 'completed' && ride.payMethod === 'cash' ? <Card style={s.cash}><Text style={s.cashText}>{r.collectCash(fmt(ride.total))}</Text></Card> : null}
+      {driver && ride.paymentStatus === 'awaiting_pin' ? <Text style={[s.small, { textAlign: 'center' }]}>{r.waitingPay}</Text> : null}
+
+      {/* Receipt */}
+      {ride.status === 'completed' || ride.cancelFee > 0 || ride.refunded > 0 ? (
+        <Card style={{ gap: 6 }}>
+          <Text style={s.name}>{r.receipt}</Text>
+          {lines.filter(([label, v], i) => (done ? i === 0 || v > 0 : label === r.cancelFeeLine && v > 0)).map(([label, v]) => (
+            <View key={label} style={s.line}><Text style={s.small}>{label}</Text><Text style={s.lineAmt}>{fmt(v)}</Text></View>
+          ))}
+          {ride.refunded > 0 ? <View style={s.line}><Text style={s.small}>{r.refundedLine}</Text><Text style={s.lineAmt}>−{fmt(ride.refunded)}</Text></View> : null}
+          <View style={[s.line, s.totalLine]}><Text style={s.name}>{r.total}</Text><Text style={s.name}>{fmt(done ? ride.total + ride.tip - ride.refunded : ride.cancelFee - ride.refunded)}</Text></View>
+          <Text style={s.small}>{ride.paymentStatus === 'paid' || ride.paymentStatus === 'cash' ? r.paidBy[ride.payMethod] : r.payment[ride.paymentStatus]}</Text>
+        </Card>
+      ) : null}
+
+      {/* Tip: all of it to the driver */}
+      {!driver && ride.canTip ? (
+        <Card style={{ gap: 8 }}>
+          <Text style={s.name}>{r.tip}</Text>
+          <Text style={s.small}>{r.tipHint}</Text>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {TIPS.map((n) => (
+              <Pressable key={n} accessibilityRole="button" onPress={() => tip(n)} style={s.tipBtn}><Text style={s.tipText}>{fmt(n)}</Text></Pressable>
+            ))}
+            <Pressable accessibilityRole="button" onPress={() => tip()} style={s.tipBtn}><Icon name="create-outline" size={16} color={RIDES} /></Pressable>
+          </View>
+        </Card>
       ) : null}
 
       {/* After the trip: rate each other */}
@@ -186,8 +316,12 @@ export default function RideScreen() {
         </Card>
       ) : ride.myStars ? <Text style={[s.small, { textAlign: 'center' }]}>{r.rated(ride.myStars)}</Text> : null}
 
-      {ride.status !== 'requested' ? <Button label={r.report} icon="flag-outline" variant="ghost" onPress={() => setReporting(true)} /> : null}
-      {!driver ? <Text style={s.note}>{r.cashless}</Text> : null}
+      {!['requested', 'scheduled'].includes(ride.status) ? (
+        <View style={{ flexDirection: 'row', gap: 10 }}>
+          <Button label={r.report} icon="flag-outline" variant="ghost" onPress={() => { setReason(null); setReporting(true) }} style={{ flex: 1 }} />
+          {!driver && ride.status === 'completed' ? <Button label={r.lostItem} icon="bag-handle-outline" variant="ghost" onPress={() => { setReason('lost_item'); setReporting(true) }} style={{ flex: 1 }} /> : null}
+        </View>
+      ) : null}
 
       <Sheet visible={reporting} title={r.reportTitle} onClose={() => setReporting(false)} typing>
         {RIDE_REPORT_REASONS.map((x) => (
@@ -196,7 +330,46 @@ export default function RideScreen() {
         <TextInput style={[s.input, { marginTop: 8 }]} value={detail} onChangeText={setDetail} placeholder={r.reportDetail} placeholderTextColor={colors.muted} maxLength={1000} multiline />
         <Button label={r.reportSend} onPress={report} disabled={!reason} />
       </Sheet>
+
+      {/* Masked chat: no phone numbers either way. */}
+      <Sheet visible={chatOpen} title={r.chatTitle} onClose={() => setChatOpen(false)} typing>
+        <Text style={s.small}>{r.chatHint}</Text>
+        <View style={{ gap: 6, marginVertical: 10 }}>
+          {messages.length ? messages.slice(-12).map((m) => (
+            <View key={m.id} style={[s.bubble, m.mine ? s.mine : s.theirs]}>
+              <Text style={[s.bubbleText, m.mine && { color: '#fff' }]}>{m.text}</Text>
+            </View>
+          )) : <Text style={[s.small, { textAlign: 'center' }]}>{r.noMessages}</Text>}
+        </View>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+          {r.quick.map((q) => (
+            <Pressable key={q} accessibilityRole="button" onPress={() => send(q)} style={s.quick}><Text style={s.quickText}>{q}</Text></Pressable>
+          ))}
+        </View>
+        <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+          <TextInput style={[s.input, { flex: 1 }]} value={text} onChangeText={setText} placeholder={r.chatPh} placeholderTextColor={colors.muted} accessibilityLabel={r.chatPh} maxLength={500} />
+          <Pressable accessibilityRole="button" accessibilityLabel={r.send} onPress={() => send(text)} disabled={!text.trim()} style={[s.sendBtn, !text.trim() && { opacity: 0.4 }]}>
+            <Icon name="send" size={18} color="#fff" />
+          </Pressable>
+        </View>
+      </Sheet>
     </Screen>
+  )
+}
+
+function RouteLine({ color, text }: { color: string; text: string }) {
+  return (
+    <View style={s.route}>
+      <View style={[s.dot, { backgroundColor: color }]} /><Text style={s.place} numberOfLines={1}>{text}</Text>
+    </View>
+  )
+}
+
+function Action({ icon, label, onPress }: { icon: IconName; label: string; onPress: () => void }) {
+  return (
+    <Pressable accessibilityRole="button" onPress={onPress} style={s.action}>
+      <Icon name={icon} size={18} color={RIDES} /><Text style={s.actionText}>{label}</Text>
+    </Pressable>
   )
 }
 
@@ -206,18 +379,42 @@ const s = StyleSheet.create({
   route: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   dot: { width: 10, height: 10, borderRadius: 5 },
   place: { flex: 1, fontSize: 15, fontWeight: '600', color: colors.text },
+  sos: { backgroundColor: colors.danger, paddingHorizontal: 14, paddingVertical: 8, borderRadius: radius.pill },
+  sosText: { color: '#fff', fontWeight: '800', fontSize: 13 },
   codeCard: { alignItems: 'center', gap: 4, backgroundColor: RIDES },
-  codeLabel: { color: '#D1D5DB', fontSize: 13 },
+  codeLabel: { color: '#E9DDFB', fontSize: 13 },
   code: { color: '#fff', fontSize: 38, fontWeight: '800', letterSpacing: 6 },
-  codeHint: { color: '#D1D5DB', fontSize: 12.5, textAlign: 'center' },
+  codeHint: { color: '#E9DDFB', fontSize: 12.5, textAlign: 'center' },
+  carPhoto: { width: '100%', height: 170, borderRadius: radius.md, backgroundColor: colors.border },
   person: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   name: { fontSize: 16, fontWeight: '800', color: colors.text },
   plate: { fontSize: 14, fontWeight: '800', color: colors.text, borderWidth: 1.5, borderColor: colors.text, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 3 },
+  actions: { flexDirection: 'row', gap: 8 },
+  action: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingVertical: 10, borderRadius: radius.pill, backgroundColor: '#F4EEFC' },
+  actionText: { color: RIDES, fontWeight: '700', fontSize: 13.5 },
   nav: { flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: '#2563EB', paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill },
   navText: { color: '#fff', fontWeight: '700', fontSize: 13 },
   label: { fontSize: 13, fontWeight: '600', color: colors.muted },
   codeInput: { borderWidth: 1.5, borderColor: colors.border, borderRadius: radius.md, height: 60, fontSize: 28, fontWeight: '800', letterSpacing: 10, textAlign: 'center', color: colors.text },
+  payCard: { gap: 4, backgroundColor: RIDES },
+  payTitle: { color: '#fff', fontSize: 20, fontWeight: '800' },
+  payHint: { color: '#E9DDFB', fontSize: 13 },
+  debt: { backgroundColor: '#FDECEC' },
+  debtText: { color: colors.danger, fontSize: 13.5, fontWeight: '600' },
+  cash: { backgroundColor: colors.successSoft },
+  cashText: { color: colors.success, fontSize: 17, fontWeight: '800', textAlign: 'center' },
+  line: { flexDirection: 'row', justifyContent: 'space-between' },
+  lineAmt: { fontSize: 14, fontWeight: '600', color: colors.text },
+  totalLine: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border, paddingTop: 6, marginTop: 2 },
+  tipBtn: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: 10, borderRadius: radius.pill, borderWidth: 1.5, borderColor: RIDES },
+  tipText: { color: RIDES, fontWeight: '800', fontSize: 14 },
   stars: { flexDirection: 'row', gap: 8, justifyContent: 'center' },
   input: { borderWidth: 1.5, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: 14, paddingVertical: 12, fontSize: 15, color: colors.text, backgroundColor: colors.surface },
-  note: { fontSize: 12.5, color: colors.muted, lineHeight: 18 },
+  bubble: { maxWidth: '80%', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 14 },
+  mine: { alignSelf: 'flex-end', backgroundColor: RIDES },
+  theirs: { alignSelf: 'flex-start', backgroundColor: colors.bg },
+  bubbleText: { fontSize: 14.5, color: colors.text },
+  quick: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.pill, backgroundColor: '#F4EEFC' },
+  quickText: { color: RIDES, fontSize: 12.5, fontWeight: '600' },
+  sendBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: RIDES, alignItems: 'center', justifyContent: 'center' },
 })

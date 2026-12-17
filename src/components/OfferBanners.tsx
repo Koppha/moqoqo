@@ -2,20 +2,20 @@ import { LinearGradient } from 'expo-linear-gradient'
 import { useState } from 'react'
 import { Image, Pressable, ScrollView, StyleSheet, Text, View, type LayoutChangeEvent } from 'react-native'
 import type { Offer } from '../../shared/api'
+import { useAutoSlide } from '../lib/useAutoSlide'
 import { assetUri, openOffer } from '../lib/home'
 import { useLocalized } from '../lib/services'
 import { colors, radius } from '../theme'
 
-/** Banners from the portal (Home & offers), swiped sideways when there are several. */
+/** Banners from the portal (Home & offers), swiped sideways when there are several and moving on their own. */
 export function OfferBanners({ offers }: { offers: Offer[] }) {
   const [width, setWidth] = useState(0)
-  const [page, setPage] = useState(0)
+  const { ref, page, scrollProps } = useAutoSlide(offers.length, width)
   if (!offers.length) return null
   return (
     <View onLayout={(e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width)} style={{ marginTop: 16 }}>
       {width > 0 && (
-        <ScrollView horizontal pagingEnabled showsHorizontalScrollIndicator={false}
-          onMomentumScrollEnd={(e) => setPage(Math.round(e.nativeEvent.contentOffset.x / width))}>
+        <ScrollView ref={ref} horizontal pagingEnabled showsHorizontalScrollIndicator={false} {...scrollProps}>
           {offers.map((o) => <View key={o.id} style={{ width }}><OfferCard offer={o} /></View>)}
         </ScrollView>
       )}

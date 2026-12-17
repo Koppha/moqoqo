@@ -47,6 +47,8 @@ const SCREEN: Record<string, Href> = {
 
 /** Where tapping a banner goes. Screens the business app doesn't have do nothing there. */
 export function openOffer(o: Offer) {
+  // A personal nudge (USSD → App migration): count the tap.
+  if (o.id.startsWith('nudge:')) api(`/v1/app-migration/nudges/${encodeURIComponent(o.id.slice(6))}/opened`, { method: 'POST', body: {} }).catch(() => {})
   openTarget(o.target)
 }
 

@@ -80,7 +80,7 @@ async function asset(q: Queryable, id: string | null | undefined, kind?: AssetKi
   return toAsset(r)
 }
 
-interface BrandingSetting { logoId?: string | null; appIconId?: string | null; miniAppIcons?: Partial<Record<MiniAppIconId, string>> }
+interface BrandingSetting { logoId?: string | null; appIconId?: string | null; miniAppIcons?: Partial<Record<MiniAppIconId, string>>; miniAppNew?: Partial<Record<MiniAppIconId, string>> }
 
 async function brandingSetting(q: Queryable): Promise<BrandingSetting> {
   const [row] = await q.query<{ value: BrandingSetting | null }>(`SELECT value FROM app_settings WHERE key = 'branding'`)
@@ -94,7 +94,29 @@ export async function getBranding(q: Queryable): Promise<Branding> {
     const a = await asset(q, v.miniAppIcons?.[id])
     if (a) miniAppIcons[id] = a
   }
-  return { logo: await asset(q, v.logoId), appIcon: await asset(q, v.appIconId), miniAppIcons }
+  return { logo: await asset(q, v.logoId), appIcon: await asset(q, v.appIconId), miniAppIcons, miniAppNew: { ...v.miniAppNew } }
+}
+
+/** For AppConfig: the "New until" dates and offs set in the portal. */
+export async function miniAppNewUntil(q: Queryable): Promise<Partial<Record<MiniAppIconId, string>>> {
+  return { ...(await brandingSetting(q)).miniAppNew }
+}
+
+/**
+ * How long a mini app's "New" tag shows: a date (YYYY-MM-DD, the last day, Lesotho time), 'off' (never), or null
+ * (back to the app's own default).
+ */
+export async function setMiniAppNew(q: Queryable, id: MiniAppIconId, until: string | null): Promise<Branding> {
+  if (until !== null && until !== 'off') {
+    const d = /^\d{4}-\d{2}-\d{2}$/.test(until) ? new Date(`${until}T00:00:00Z`) : null
+    if (!d || Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== until) throw validation('Use a date like 2027-01-31')
+  }
+  const v = await brandingSetting(q)
+  const miniAppNew = { ...v.miniAppNew }
+  if (until === null) delete miniAppNew[id]
+  else miniAppNew[id] = until
+  await setSetting(q, 'branding', { ...v, miniAppNew })
+  return getBranding(q)
 }
 
 /** For AppConfig: just the picture paths. */

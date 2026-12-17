@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { DEFAULT_FOOD, deliveryFeeCents, withinHours } from '../src/services/food'
 import { balanceOf, N, startTestServer, type TestServer } from './helpers'
+import { driverItems } from './rideDriverItems'
 
-const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
 const HOME = { name: 'Home, Ha Abia', lat: -29.335, lng: 27.495 }
 const NEAR_KITCHEN = { lat: -29.3292, lng: 27.4905 }
 
@@ -23,7 +23,6 @@ const call = (method: string, url: string, body: unknown, who: Who) => t.call(me
 const cart = () => [{ itemId: papaId, qty: 2, extras: [chakalakaId] }]
 const order = (who: Who, pin = '1234') =>
   call('POST', '/v1/food/orders', { restaurantId: kitchenId, items: cart(), drop: HOME, note: 'Gate is blue', pin, clientId: crypto.randomUUID() }, who)
-const upload = async (who: Who) => (await call('POST', '/v1/ecosure/uploads', { fileName: 'doc.png', contentType: 'image/png', base64: PNG }, who)).body.id
 
 beforeAll(async () => {
   t = await startTestServer()
@@ -51,7 +50,8 @@ beforeAll(async () => {
   // Two approved drivers with Deliveries on, online next to the kitchen (Thabo is the demo driver; Palesa registers).
   const reg = await call('POST', '/v1/rides/driver/register', {
     dateOfBirth: '1994-02-02', licenceNumber: 'LS-DL-77777', vehicle: { make: 'Honda', model: 'Fit', colour: 'Blue', plate: 'C 123 D', year: 2015 },
-    licenceUploadId: await upload(palesa), discUploadId: await upload(palesa),
+    gender: 'female', seats: 4, wantedTypes: ['express'],
+    items: await driverItems(t, palesa.token, { requiredOnly: true }),
   }, palesa)
   expect(reg.status).toBe(200)
   expect((await t.call('POST', `/admin/v1/rides/drivers/${palesa.user.id}/decision`, { status: 'approved' }, admin)).status).toBe(200)
@@ -225,5 +225,110 @@ describe('portal', () => {
     const sum = (await t.call('GET', '/admin/v1/food/summary', undefined, admin)).body
     expect(sum).toMatchObject({ ordersToday: 1, salesMonth: 146 })
     expect(sum.earnedMonth).toBeCloseTo(14.6 + 2, 2)
+  })
+})
+
+describe('cash on delivery', () => {
+  const cashOrder = (who: Who, items = cart()) =>
+    call('POST', '/v1/food/orders', { restaurantId: kitchenId, items, drop: HOME, payMethod: 'cash', clientId: crypto.randomUUID() }, who)
+  const db = () => t.server.ctx.db
+  const owed = async (who: Who) => Number((await db().query<{ c: string }>('SELECT commission_owed_cents AS c FROM ride_drivers WHERE user_id = $1', [who.user.id]))[0].c)
+  /** Accept, take (first courier free), ready, pick up and deliver with the code; returns the courier who carried it. */
+  async function carry(o: any, accepted = false): Promise<Who> {
+    if (!accepted) expect((await call('POST', `/v1/food/orders/${o.id}/accept`, {}, cafe)).status).toBe(200)
+    let courier: Who | null = null
+    for (const d of [palesa, thabo]) {
+      if ((await call('POST', `/v1/food/orders/${o.id}/take`, {}, d)).status === 200) { courier = d; break }
+    }
+    expect(courier).not.toBeNull()
+    expect((await call('POST', `/v1/food/orders/${o.id}/ready`, {}, cafe)).status).toBe(200)
+    expect((await call('POST', `/v1/food/orders/${o.id}/pickup`, {}, courier!)).status).toBe(200)
+    expect((await call('POST', `/v1/food/orders/${o.id}/deliver`, { code: o.code }, courier!)).body.status).toBe('delivered')
+    return courier!
+  }
+
+  it('holds nothing; the courier collects the total, keeps the fee and pays food + service fee from their wallet', async () => {
+    await db().query(`UPDATE ride_drivers SET commission_owed_cents = 0`)
+    await db().query(`UPDATE users SET balance_cents = 100_000 WHERE id = ANY($1)`, [[thabo.user.id, palesa.user.id]])
+    const start = new Map([[lerato.user.id, await balanceOf(t, lerato.token)], [cafe.user.id, await balanceOf(t, cafe.token)],
+      [thabo.user.id, await balanceOf(t, thabo.token)], [palesa.user.id, await balanceOf(t, palesa.token)]])
+    const r = await cashOrder(lerato) // no PIN needed
+    expect(r.status).toBe(201)
+    expect(r.body).toMatchObject({ payMethod: 'cash', status: 'placed', subtotal: 146 })
+    expect(await balanceOf(t, lerato.token)).toBeCloseTo(start.get(lerato.user.id)!, 2)
+    expect((await call('POST', `/v1/food/orders/${r.body.id}/accept`, {}, cafe)).status).toBe(200)
+    const o = (await call('GET', '/v1/food/courier/offers', undefined, palesa)).body.find((x: any) => x.id === r.body.id)
+    expect(o).toMatchObject({ payMethod: 'cash', cashToCollect: r.body.total })
+    const courier = await carry(r.body, true)
+
+    // Restaurant: food less 12% commission (the portal test set 12%), from EcoCash. Courier: −(food + service fee).
+    expect(await balanceOf(t, cafe.token)).toBeCloseTo(start.get(cafe.user.id)! + 146 * 0.88, 2)
+    expect(await balanceOf(t, courier.token)).toBeCloseTo(start.get(courier.user.id)! - (146 + 2), 2)
+    expect(await balanceOf(t, lerato.token)).toBeCloseTo(start.get(lerato.user.id)!, 2)
+    expect(await owed(courier)).toBe(0)
+    const view = (await call('GET', `/v1/food/orders/${r.body.id}`, undefined, courier)).body
+    expect(view).toMatchObject({ payMethod: 'cash', cashToCollect: r.body.total })
+  })
+
+  it('a courier short of money owes it (same balance as Rides); over the limit they can’t go online or take deliveries', async () => {
+    await db().query(`UPDATE ride_drivers SET commission_owed_cents = 0`)
+    const o = (await cashOrder(mme)).body
+    // Whoever carries it has an empty wallet.
+    await db().query(`UPDATE users SET balance_cents = 0 WHERE id = ANY($1)`, [[thabo.user.id, palesa.user.id]])
+    const courier = await carry(o)
+    expect(await owed(courier)).toBe(14_800)
+    expect((await t.server.ctx.db.query<{ cash_debit: string }>('SELECT cash_debit FROM food_orders WHERE id = $1', [o.id]))[0].cash_debit).toBe('owed')
+    expect((await call('GET', '/v1/food/courier', undefined, courier)).body).toMatchObject({ cashOwed: 148, debtLimit: 200 })
+
+    // Push them over the M200 limit: no going online (rides or deliveries), no taking orders.
+    await db().query(`UPDATE ride_drivers SET commission_owed_cents = 25_000 WHERE user_id = $1`, [courier.user.id])
+    const on = await call('POST', '/v1/rides/driver/online', { online: true, at: NEAR_KITCHEN }, courier)
+    expect(on.status).toBe(403)
+    expect(on.body.error.message).toMatch(/owe EcoCash/)
+    const next = (await cashOrder(lerato)).body
+    expect((await call('POST', `/v1/food/orders/${next.id}/accept`, {}, cafe)).status).toBe(200)
+    expect((await call('GET', '/v1/food/courier/offers', undefined, courier)).body).toEqual([])
+    expect((await call('POST', `/v1/food/orders/${next.id}/take`, {}, courier)).status).toBe(403)
+    // Paying it off (PIN) lets them back online.
+    await db().query(`UPDATE users SET balance_cents = 100_000 WHERE id = $1`, [courier.user.id])
+    expect((await call('POST', '/v1/rides/driver/settle', { pin: '1234' }, courier)).body.commissionOwed).toBe(0)
+    expect(await balanceOf(t, courier.token)).toBeCloseTo(750, 2)
+    expect((await call('POST', '/v1/rides/driver/online', { online: true, at: NEAR_KITCHEN }, courier)).status).toBe(200)
+    await call('POST', `/v1/food/orders/${next.id}/cancel`, { reason: 'Test over' }, cafe)
+  })
+
+  it('a rejected cash order has nothing to refund', async () => {
+    const start = await balanceOf(t, mme.token)
+    const o = (await cashOrder(mme)).body
+    const r = await call('POST', `/v1/food/orders/${o.id}/reject`, { reason: 'Closing early' }, cafe)
+    expect(r.body.status).toBe('rejected')
+    expect(await balanceOf(t, mme.token)).toBeCloseTo(start, 2)
+  })
+
+  it('portal limits: max cash order value, new customers per day, and the switch', async () => {
+    const s = (await t.call('GET', '/admin/v1/food/settings', undefined, admin)).body
+    expect(s).toMatchObject({ cashEnabled: true, maxCashOrder: 500, newCustomerCashPerDay: 3 })
+    const big = await cashOrder(lerato, [{ itemId: papaId, qty: 8, extras: [] }]) // 8 × M65 = M520 + fees
+    expect(big.status).toBe(400)
+    expect(big.body.error.message).toMatch(/up to M500\.00/)
+
+    // Palesa has never had an order delivered: 3 cash orders a day.
+    for (let i = 0; i < 3; i++) {
+      const o = await cashOrder(palesa)
+      expect(o.status).toBe(201)
+      await call('POST', `/v1/food/orders/${o.body.id}/cancel`, {}, palesa)
+    }
+    const fourth = await cashOrder(palesa)
+    expect(fourth.status).toBe(400)
+    expect(fourth.body.error.message).toMatch(/3 cash orders a day/)
+    // Lerato has had orders delivered: no daily limit.
+    const ok = await cashOrder(lerato)
+    expect(ok.status).toBe(201)
+    await call('POST', `/v1/food/orders/${ok.body.id}/cancel`, {}, lerato)
+
+    expect((await t.call('PUT', '/admin/v1/food/settings', { ...s, cashEnabled: false }, admin)).body.cashEnabled).toBe(false)
+    expect((await cashOrder(lerato)).body.error.message).toMatch(/Cash on delivery isn’t available/)
+    expect(JSON.stringify((await t.call('GET', '/admin/v1/audit', undefined, admin)).body)).toContain('cash on delivery off')
+    await t.call('PUT', '/admin/v1/food/settings', s, admin)
   })
 })

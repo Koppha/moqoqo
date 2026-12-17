@@ -4,7 +4,7 @@ import type { Ctx } from '../context'
 import { notFound } from '../errors'
 import { authAdmin, authUser, parse, zId } from '../http'
 import { MINI_APP_ICON_IDS, MINI_APP_ICONS } from '../../../shared/api'
-import { getBranding, readAsset, setBranding, setMiniAppIcon, setProfilePhoto, uploadAsset } from '../services/branding'
+import { getBranding, readAsset, setBranding, setMiniAppIcon, setMiniAppNew, setProfilePhoto, uploadAsset } from '../services/branding'
 import { posterHtml } from '../services/poster'
 import { buildStatement, statementHtml } from '../services/statement'
 import { getUser, toMe } from '../services/users'
@@ -62,6 +62,18 @@ export async function brandingRoutes(app: FastifyInstance, ctx: Ctx, onConfigCha
     const branding = await setMiniAppIcon(ctx.db, appId, assetId)
     const name = MINI_APP_ICONS.find((a) => a.id === appId)?.name ?? appId
     await audit(ctx.db, req.admin, 'branding.mini_app_icon', `mini_app:${appId}`, `${name} icon ${assetId ?? 'built-in'}`)
+    await onConfigChange()
+    return branding
+  })
+
+  // How long a mini app's "New" tag shows on its tile (a date, 'off', or null for the app's default).
+  app.put('/admin/v1/branding/mini-apps/:id/new', { preHandler: authAdmin(ctx) }, async (req) => {
+    const { id } = parse(z.object({ id: z.enum(MINI_APP_ICON_IDS as [string, ...string[]]) }), req.params)
+    const { until } = parse(z.object({ until: z.string().max(10).nullable() }), req.body)
+    const appId = id as (typeof MINI_APP_ICON_IDS)[number]
+    const branding = await setMiniAppNew(ctx.db, appId, until)
+    const name = MINI_APP_ICONS.find((a) => a.id === appId)?.name ?? appId
+    await audit(ctx.db, req.admin, 'branding.mini_app_new', `mini_app:${appId}`, `${name} New ${until === null ? 'app default' : until === 'off' ? 'off' : `until ${until}`}`)
     await onConfigChange()
     return branding
   })

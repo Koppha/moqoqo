@@ -78,7 +78,7 @@ export default function FoodOrderScreen() {
         <Text style={s.statusTitle}>{f.status[o.status]}</Text>
         <Text style={s.statusSub}>{o.restaurant.name}{o.etaMinutes && active ? ` · ${f.eta(o.etaMinutes)}` : ''}</Text>
         {o.cancelReason ? <Text style={s.statusSub}>{f.reason(o.cancelReason)}</Text> : null}
-        {failed && o.as === 'customer' ? <Text style={s.statusSub}>{f.refunded(fmt(o.total))}</Text> : null}
+        {failed && o.as === 'customer' && o.payMethod !== 'cash' ? <Text style={s.statusSub}>{f.refunded(fmt(o.total))}</Text> : null}
       </Card>
 
       {!failed ? (
@@ -99,6 +99,7 @@ export default function FoodOrderScreen() {
           <Text style={s.label}>{f.code}</Text>
           <Text style={s.code}>{o.code}</Text>
           <Text style={s.small}>{f.codeHint}</Text>
+          {o.payMethod === 'cash' ? <Text style={s.strong}>{f.cashOrder(fmt(o.total))}</Text> : null}
         </Card>
       ) : null}
 
@@ -136,6 +137,7 @@ export default function FoodOrderScreen() {
           {o.status === 'picked_up' ? (
             <>
               <Button label={f.toTheCustomer} variant="ghost" icon="navigate" onPress={() => Linking.openURL(directionsUrl(o.drop))} />
+              {o.cashToCollect ? <Text style={[s.strong, { color: colors.success }]}>{f.collectCash(fmt(o.cashToCollect))}</Text> : null}
               <Text style={s.label}>{f.enterCode}</Text>
               <TextInput value={code} onChangeText={(v) => setCode(v.replace(/\D/g, ''))} keyboardType="number-pad" maxLength={4} style={s.codeInput}
                 accessibilityLabel={f.enterCode} placeholder="••••" placeholderTextColor={colors.muted} />
