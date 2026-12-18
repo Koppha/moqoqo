@@ -18,6 +18,15 @@ From Wikimedia Commons, 500 px copies, used under their licences (CC BY and CC B
 - dish-liquid.jpg: "Afwasmiddel.jpg", M.Minderhoud, CC BY-SA 3.0
 - sim.jpg: "A simcard mb ubt.JPG", Tomasz Sienicki, CC BY 2.5 pl
 
+From Wikimedia Commons (search), used under their licences:
+
+- flour.jpg: "Bag of flour, Bornholm.jpg", Socket0, CC0, https://commons.wikimedia.org/wiki/File:Bag_of_flour,_Bornholm.jpg
+- maize-meal.jpg: "Polenta uncooked.jpg", Popo le Chien, CC BY-SA 3.0, https://commons.wikimedia.org/wiki/File:Polenta_uncooked.jpg
+- peanut-butter.jpg: "Three lb peanut butter jar.jpg", Twopower332.1938, CC BY-SA 4.0, https://commons.wikimedia.org/wiki/File:Three_lb_peanut_butter_jar.jpg
+- soap.jpg: "Aleppo soap 01.jpg", Bernard Gagnon, CC BY-SA 3.0, https://commons.wikimedia.org/wiki/File:Aleppo_soap_01.jpg
+- tea.jpg: "Keisarin-morsian-rooibos-pussitee.jpg", SprinkleSupreme, CC BY-SA 4.0, https://commons.wikimedia.org/wiki/File:Keisarin-morsian-rooibos-pussitee.jpg
+- toilet-paper.jpg: "Stacked rolls of toilet paper, Tunnicliff's Tavern (77209).jpg", Ser Amantio di Nicolao, CC BY-SA 4.0, https://commons.wikimedia.org/wiki/File:Stacked_rolls_of_toilet_paper,_Tunnicliff%27s_Tavern_(77209).jpg
+
 From Openverse (Flickr), used under their licences (CC BY and CC BY-SA require this attribution):
 
 - chicken.jpg: "raw chicken drumsticks", Geoff Peters 604, CC BY 2.0, https://www.flickr.com/photos/54359128@N00/3312851753
