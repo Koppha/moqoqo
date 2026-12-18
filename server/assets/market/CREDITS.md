@@ -20,6 +20,9 @@ From Wikimedia Commons, 500 px copies, used under their licences (CC BY and CC B
 
 From Wikimedia Commons (search), used under their licences:
 
+- milk.jpg: "HK SSP 深水埗 Sham Shui Po 桂林街 Kweilin Street 街市 market Kai Bo Food Supermarket milk cans March 2022 Px3.jpg", KAM KONG FENG DIM, CC BY-SA 4.0, https://commons.wikimedia.org/wiki/File:HK_SSP_%E6%B7%B1%E6%B0%B4%E5%9F%97_Sham_Shui_Po_%E6%A1%82%E6%9E%97%E8%A1%97_Kweilin_Street_%E8%A1%97%E5%B8%82_market_Kai_Bo_Food_Supermarket_milk_cans_March_2022_Px3.jpg
+- potatoes.jpg: "Irish potatoes in a sack in a market.jpg", Owobusingye, CC BY 4.0, https://commons.wikimedia.org/wiki/File:Irish_potatoes_in_a_sack_in_a_market.jpg
+- sugar.jpg: "Bowl of white sugar without background.jpg", Douglas P Perkins, CC BY 3.0, https://commons.wikimedia.org/wiki/File:Bowl_of_white_sugar_without_background.jpg
 - flour.jpg: "Bag of flour, Bornholm.jpg", Socket0, CC0, https://commons.wikimedia.org/wiki/File:Bag_of_flour,_Bornholm.jpg
 - maize-meal.jpg: "Polenta uncooked.jpg", Popo le Chien, CC BY-SA 3.0, https://commons.wikimedia.org/wiki/File:Polenta_uncooked.jpg
 - peanut-butter.jpg: "Three lb peanut butter jar.jpg", Twopower332.1938, CC BY-SA 4.0, https://commons.wikimedia.org/wiki/File:Three_lb_peanut_butter_jar.jpg
