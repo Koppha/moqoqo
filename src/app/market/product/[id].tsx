@@ -1,7 +1,8 @@
 import { router, useLocalSearchParams } from 'expo-router'
 import { useEffect, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native'
-import type { MarketFulfilment, MarketOrder, MarketProductDetail } from '../../../../shared/api'
+import type { MarketDeliveryQuote, MarketFulfilment, MarketOrder, MarketProductDetail, RidePlace } from '../../../../shared/api'
+import { LocationPicker } from '../../../components/LocationPicker'
 import { MARKET, ProductPhoto } from '../../../components/Market'
 import { Button, Card, Header, Icon, Screen } from '../../../components/ui'
 import { useT } from '../../../i18n'
@@ -26,6 +27,9 @@ export default function Product() {
   const [qty, setQty] = useState(1)
   const [how, setHow] = useState<MarketFulfilment>('pickup')
   const [address, setAddress] = useState('')
+  const [dropoff, setDropoff] = useState<RidePlace | null>(null)
+  // The server's delivery quote, with the inputs it was for: a quote for another drop-off or quantity doesn't count.
+  const [quoted, setQuoted] = useState<{ key: string; quote: MarketDeliveryQuote } | null>(null)
   const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const clientId = useRef(newClientId())
@@ -37,19 +41,35 @@ export default function Product() {
     }).catch(fail)
   }, [id, fail])
 
+  // Delivery: the fee to this drop-off comes from the server (fixed, or by distance from the shop).
+  const delivering = how === 'delivery' && !!p?.delivery
+  const quoteKey = delivering && dropoff && p ? `${p.id}:${qty}:${dropoff.lat.toFixed(5)},${dropoff.lng.toFixed(5)}` : null
+  useEffect(() => {
+    if (!quoteKey || !dropoff || !p) return
+    let alive = true
+    api<MarketDeliveryQuote>('/v1/market/delivery-quote', { body: { productId: p.id, quantity: qty, dropoff: { lat: dropoff.lat, lng: dropoff.lng } } })
+      .then((x) => alive && setQuoted({ key: quoteKey, quote: x }))
+      .catch((e) => alive && fail(e))
+    return () => { alive = false }
+    // quoteKey covers the product, quantity and drop-off.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [quoteKey, fail])
+  const quote = quoted && quoted.key === quoteKey ? quoted.quote : null
+
   if (!p) return <Screen><Header title={m.title} /><ActivityIndicator color={MARKET} style={{ marginTop: 32 }} /></Screen>
   const escrow = p.escrow
   const max = Math.min(20, p.stock ?? 20)
-  const total = p.price * qty + (how === 'delivery' ? p.deliveryFee : 0)
+  const distance = p.deliveryPricing === 'distance'
+  const total = how === 'delivery' ? (quote?.total ?? p.price * qty + (distance ? 0 : p.deliveryFee)) : p.price * qty
   const service = p.kind === 'service'
-  const canBuy = p.stock !== 0 && (how !== 'delivery' || address.trim().length > 3)
+  const canBuy = p.stock !== 0 && (how !== 'delivery' || (!!dropoff && !!quote && quote.inRange))
 
   const buy = async () => {
     const pin = await askPin({ label: m.pinLabel(qty > 1 ? `${qty} × ${p.title}` : p.title, fmt(total)) })
     if (!pin) return
     setBusy(true)
     try {
-      const o = await api<MarketOrder>('/v1/market/orders', { body: { productId: p.id, quantity: qty, fulfilment: how, address: how === 'delivery' ? address : undefined, note: note || undefined, pin, clientId: clientId.current } })
+      const o = await api<MarketOrder>('/v1/market/orders', { body: { productId: p.id, quantity: qty, fulfilment: how, address: how === 'delivery' ? address.trim() || undefined : undefined, dropoff: how === 'delivery' ? dropoff ?? undefined : undefined, note: note || undefined, pin, clientId: clientId.current } })
       clientId.current = newClientId()
       toast(m.bought)
       router.replace({ pathname: '/market/order/[id]', params: { id: o.id } })
@@ -89,11 +109,21 @@ export default function Product() {
             {p.kind === 'digital' ? <Text style={s.body}>{m.instant}</Text> : (
               <>
                 {p.pickup && <Option how={how} setHow={setHow} value="pickup" label={service ? m.pickupService : m.pickupGoods} sub={p.pickupAddress ? m.where(p.pickupAddress) : undefined} />}
-                {p.delivery && <Option how={how} setHow={setHow} value="delivery" label={service ? m.deliveryService(fmt(p.deliveryFee)) : m.deliveryGoods(fmt(p.deliveryFee))} />}
+                {p.delivery && <Option how={how} setHow={setHow} value="delivery" label={distance ? m.deliveryByDistance(fmt(p.deliveryFee), fmt(p.deliveryPerKm ?? 0)) : service ? m.deliveryService(fmt(p.deliveryFee)) : m.deliveryGoods(fmt(p.deliveryFee))} />}
               </>
             )}
             {how === 'delivery' && (
-              <TextInput style={s.input} value={address} onChangeText={setAddress} placeholder={m.addressPh} placeholderTextColor={colors.muted} accessibilityLabel={m.address} />
+              <>
+                <Text style={s.label}>{m.dropoff}</Text>
+                <LocationPicker value={dropoff} onChange={setDropoff} color={MARKET} auto
+                  other={p.shopAt ? { ...p.shopAt, kind: 'pickup', label: p.seller.businessName ?? p.seller.name } : undefined} />
+                <TextInput style={s.input} value={address} onChangeText={setAddress} placeholder={m.directionsPh} placeholderTextColor={colors.muted} accessibilityLabel={m.address} maxLength={300} />
+                {!dropoff ? null : !quote ? <Text style={s.small}>{m.quoting}</Text> : !quote.inRange ? (
+                  <Text style={s.problem}>{m.tooFar(String(quote.maxKm ?? ''))}</Text>
+                ) : (
+                  <Text style={s.label}>{m.deliveryCharged(fmt(quote.fee), quote.distanceKm != null ? quote.distanceKm.toFixed(1) : null)}</Text>
+                )}
+              </>
             )}
             {p.kind !== 'digital' && (
               <TextInput style={s.input} value={note} onChangeText={setNote} placeholder={m.notePh} placeholderTextColor={colors.muted} accessibilityLabel={m.note} maxLength={300} />
@@ -138,5 +168,6 @@ const s = StyleSheet.create({
   input: { borderWidth: 1, borderColor: colors.border, borderRadius: radius.lg, backgroundColor: colors.surface, paddingHorizontal: 12, height: 48, fontSize: 15, color: colors.text },
   row: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },
   total: { color: colors.text, fontSize: 18, fontWeight: '800' },
+  problem: { color: colors.danger, fontSize: 13.5, fontWeight: '700' },
   footer: { paddingHorizontal: 16, paddingTop: 8, paddingBottom: 8, backgroundColor: colors.bg },
 })

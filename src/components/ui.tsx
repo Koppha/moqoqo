@@ -94,9 +94,13 @@ export function ActionButton({ icon, label, onPress }: { icon: IconName; label: 
   )
 }
 
-export function Button({ label, onPress, disabled, variant = 'primary', icon, style }: {
+/**
+ * `inline`: the button sits in a row beside a text field. It drops the gap above and takes the row's height (the row
+ * needs `alignItems: 'stretch'`, the default), so field and button line up exactly.
+ */
+export function Button({ label, onPress, disabled, variant = 'primary', icon, style, inline }: {
   label: string; onPress?: () => void; disabled?: boolean; variant?: 'primary' | 'ghost' | 'success' | 'dark'
-  icon?: IconName; style?: StyleProp<ViewStyle>
+  icon?: IconName; style?: StyleProp<ViewStyle>; inline?: boolean
 }) {
   const bg = { primary: colors.primary, ghost: colors.surface, success: colors.success, dark: '#1C1D25' }[variant]
   const fg = variant === 'ghost' ? colors.text : '#fff'
@@ -106,7 +110,7 @@ export function Button({ label, onPress, disabled, variant = 'primary', icon, st
       accessibilityLabel={label}
       disabled={disabled}
       onPress={onPress}
-      style={({ pressed }) => [s.btn, { backgroundColor: bg, opacity: disabled ? 0.45 : pressed ? 0.85 : 1 }, variant === 'ghost' && s.btnGhost, style]}
+      style={({ pressed }) => [s.btn, inline && s.btnInline, { backgroundColor: bg, opacity: disabled ? 0.45 : pressed ? 0.85 : 1 }, variant === 'ghost' && s.btnGhost, style]}
     >
       {icon && <Icon name={icon} size={18} color={fg} />}
       {/* One line: a long label (Sesotho, two buttons side by side) shrinks a little rather than spilling over. */}
@@ -200,6 +204,7 @@ export const s = StyleSheet.create({
   // Two-word labels (Receive money, Charge customer) wrap under the circle, centred.
   actionLabel: { fontSize: 12, lineHeight: 15, color: colors.text, fontWeight: '500', textAlign: 'center' },
   btn: { height: 56, borderRadius: radius.sm, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 12, paddingHorizontal: 14 },
+  btnInline: { height: undefined, minHeight: 48, marginTop: 0, paddingHorizontal: 18 },
   btnGhost: { borderWidth: 1, borderColor: colors.border },
   btnText: { fontSize: 16, fontWeight: '600', flexShrink: 1 },
   pill: { alignSelf: 'flex-start', paddingHorizontal: 10, paddingVertical: 3, borderRadius: radius.pill, fontSize: 12, fontWeight: '600', overflow: 'hidden' },

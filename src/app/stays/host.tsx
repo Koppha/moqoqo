@@ -116,7 +116,7 @@ export default function StayHostScreen() {
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <TextInput style={[ss.input, s.codeInput]} value={code} onChangeText={(v) => setCode(v.replace(/\D/g, ''))} keyboardType="number-pad" maxLength={6}
             placeholder="000000" placeholderTextColor={colors.muted} accessibilityLabel={k.typeCode} onSubmitEditing={() => checkIn(code)} />
-          <Button label={k.checkInBtn} onPress={() => checkIn(code)} disabled={busy || code.length !== 6} style={{ marginTop: 0, backgroundColor: STAYS }} />
+          <Button label={k.checkInBtn} onPress={() => checkIn(code)} disabled={busy || code.length !== 6} inline style={{ backgroundColor: STAYS }} />
         </View>
       </Card>
 

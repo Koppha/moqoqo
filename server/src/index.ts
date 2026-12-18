@@ -11,6 +11,8 @@ const config = loadConfig()
 const server = await createServer(config)
 // Demo only: Lerato's agent and merchant accounts, linked to her wallet (not in tests).
 if (config.seed) await (await import('./db/demoAccounts')).ensureDemoLeratoBusinesses(server.db)
+// Demo only: Shoprite, Checkers and Pick n Pay as marketplace sellers (not in tests).
+if (config.seed) await (await import('./db/demoRetailers')).ensureDemoRetailers(server.db)
 const { app, configWatcher, intentSweeper, atmSweeper, stopOrderSweeper, splitSweeper, loanSweeper, ecosureSync, lapseSweeper, storeSync, ecocashReconciler, microLoanSweeper, loyaltySweeper, marketSweeper, surveillance, push, apiMetrics } = server
 
 await app.listen({ port: config.port, host: config.host })

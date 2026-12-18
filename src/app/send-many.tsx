@@ -143,7 +143,7 @@ export default function SendMany() {
                 onSubmitEditing={() => (VALID.test(number) || isUsername(number)) && lookup(number)} />
               <ContactPickButton onPick={(n) => lookup(n)} />
             </View>
-            <Button label={t.sendMany.add} disabled={adding || (!VALID.test(number) && !isUsername(number))} onPress={() => lookup(number)} style={{ paddingHorizontal: 18 }} />
+            <Button label={t.sendMany.add} disabled={adding || (!VALID.test(number) && !isUsername(number))} onPress={() => lookup(number)} inline />
           </View>
           {recent.length > 0 && (
             <>
@@ -219,7 +219,8 @@ export default function SendMany() {
 
 const s = StyleSheet.create({
   hint: { fontSize: 13, color: colors.muted, marginBottom: 10 },
-  numberRow: { flexDirection: 'row', gap: 8, alignItems: 'center' },
+  // Stretch: the Add button takes the field's height.
+  numberRow: { flexDirection: 'row', gap: 8 },
   field: { flex: 1, flexDirection: 'row', alignItems: 'center', height: 50, borderRadius: radius.md, borderWidth: 1.5, borderColor: colors.border, paddingHorizontal: 12, backgroundColor: colors.surface },
   prefix: { fontSize: 16, fontWeight: '600', color: colors.text, marginRight: 8 },
   input: { flex: 1, fontSize: 17, color: colors.text, letterSpacing: 1 },

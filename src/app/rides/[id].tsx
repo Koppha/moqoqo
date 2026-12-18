@@ -1,7 +1,8 @@
 import { router, useLocalSearchParams } from 'expo-router'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { ActivityIndicator, Alert, Image, Linking, Pressable, Share, StyleSheet, Text, TextInput, View } from 'react-native'
-import { RIDE_REPORT_REASONS, type Ride, type RideMessage, type RideReportReason } from '../../../shared/api'
+import { RIDE_REPORT_REASONS, toMsisdn, type Ride, type RideMessage, type RidePayMethod, type RideReportReason } from '../../../shared/api'
+import { ContactPickButton } from '../../components/ContactPickButton'
 import { RideMap, type RidePin } from '../../components/RideMap'
 import { Sheet, SheetOption } from '../../components/Sheet'
 import { Avatar, Button, Card, Header, Icon, type IconName, Screen } from '../../components/ui'
@@ -9,12 +10,15 @@ import { useT } from '../../i18n'
 import { api } from '../../lib/api'
 import { fmt } from '../../lib/format'
 import { useHere } from '../../lib/places'
-import { ACTIVE_RIDE, authedImage, directionsUrl, km, minutesUntil, RIDES, shareLink, timeLabel } from '../../lib/rides'
+import { ACTIVE_RIDE, authedImage, directionsUrl, km, minutesUntil, RIDES, shareLink, showNumber, timeLabel } from '../../lib/rides'
 import { useDialogs } from '../../state/Dialogs'
 import { useMoqoqo } from '../../state/useMoqoqo'
 import { colors, radius } from '../../theme'
 
 const TIPS = [10, 20, 50]
+const SWITCH_METHODS: { m: RidePayMethod; icon: IconName }[] = [
+  { m: 'wallet_auto', icon: 'wallet-outline' }, { m: 'wallet_pin', icon: 'keypad-outline' }, { m: 'cash', icon: 'cash-outline' }, { m: 'payer', icon: 'people-outline' },
+]
 
 /**
  * One ride, for the passenger or the driver: live status (polled every 3 s while active), the map, the driver card with
@@ -38,6 +42,11 @@ export default function RideScreen() {
   const [chatOpen, setChatOpen] = useState(false)
   const [messages, setMessages] = useState<RideMessage[]>([])
   const [text, setText] = useState('')
+  // Someone else pays: switching how to pay while waiting, and asking after a "PIN at the end" trip.
+  const [switching, setSwitching] = useState(false)
+  const [newMethod, setNewMethod] = useState<RidePayMethod>('wallet_auto')
+  const [payerPhone, setPayerPhone] = useState('')
+  const [askOpen, setAskOpen] = useState(false)
   const [, tick] = useState(0)
 
   const load = useCallback(() => api<Ride>(`/v1/rides/${id}`).then(setRide), [id])
@@ -125,6 +134,40 @@ export default function RideScreen() {
     if (ride.sharePath) Share.share({ message: r.shareText(shareLink(ride.sharePath)) }).catch(() => {})
   }
 
+  // ---------- someone else pays ----------
+  const pr = ride.payRequest
+  const payerMsisdn = toMsisdn(payerPhone)
+  const shareRequest = () => {
+    if (pr) Share.share({ message: r.shareRequestText(shareLink(pr.webPath), pr.appLink) }).catch(() => {})
+  }
+  const switchPay = async () => {
+    let pin: string | undefined
+    if (newMethod === 'wallet_auto') {
+      const p = await askPin({ label: r.consentPin(fmt(ride.total)) })
+      if (!p) return
+      pin = p
+    }
+    await act('pay-method', { payMethod: newMethod, pin, payerMsisdn: newMethod === 'payer' ? payerMsisdn ?? undefined : undefined })
+    setSwitching(false)
+    setPayerPhone('')
+  }
+  const askAfter = async () => {
+    if (!payerMsisdn) return
+    await act('ask-payer', { payerMsisdn })
+    setAskOpen(false)
+    setPayerPhone('')
+  }
+  const waitingPayer = !driver && ride.status === 'awaiting_payer'
+  const payerName = pr?.payerName ?? ''
+  const phoneField = (
+    <View style={s.phoneRow}>
+      <Text style={s.prefix}>+266</Text>
+      <TextInput style={s.phoneInput} value={payerPhone} onChangeText={(v) => setPayerPhone(v.replace(/[^\d+ ]/g, ''))} placeholder={r.payerNumber}
+        placeholderTextColor={colors.muted} accessibilityLabel={r.payerNumber} keyboardType="phone-pad" maxLength={20} />
+      <ContactPickButton onPick={(n) => setPayerPhone(n)} />
+    </View>
+  )
+
   const send = async (msg: string) => {
     const body = msg.trim()
     if (!body) return
@@ -178,7 +221,8 @@ export default function RideScreen() {
           {r.distance(km(ride.distanceKm), ride.durationMin ?? 0)} · {fmt(ride.total)} · {r.pay[ride.payMethod]}
           {driver && ride.payout != null ? ` · ${r.youGet(fmt(ride.payout))}` : ''}
         </Text>
-        {ride.riderName ? <Text style={s.small}>{r.riderFor(ride.riderName)}</Text> : null}
+        {ride.riderName ? <Text style={s.small}>{ride.riderMsisdn ? r.riderTo(ride.riderName, showNumber(ride.riderMsisdn)) : r.riderFor(ride.riderName)}</Text> : null}
+        {!driver && ride.riderMsisdn && ride.riderName && matched ? <Text style={s.small}>{r.riderSent(ride.riderName)}</Text> : null}
         {ride.cancelReason ? <Text style={s.small}>{ride.cancelReason}</Text> : null}
       </Card>
 
@@ -236,10 +280,44 @@ export default function RideScreen() {
         </Card>
       ) : null}
 
+      {/* Someone else pays: waiting for them to approve, or they said no / didn't answer (pick another way, the trip is kept). */}
+      {waitingPayer && pr ? (
+        <Card style={{ gap: 8 }}>
+          {pr.status === 'asked' ? (
+            <>
+              <Text style={s.name}>{r.waitingPayer(payerName)}</Text>
+              <Text style={s.small}>{r.waitingPayerHint(minutesUntil(pr.expiresAt))}</Text>
+              <Button label={r.shareRequest} icon="share-social-outline" onPress={shareRequest} style={{ marginTop: 0, backgroundColor: RIDES }} />
+            </>
+          ) : (
+            <>
+              <Text style={[s.name, { color: colors.danger }]}>{pr.status === 'declined' ? r.payerSaidNo(payerName) : r.payerNoAnswer(payerName)}</Text>
+              <Text style={s.small}>{r.chooseOther(minutesUntil(ride.expiresAt))}</Text>
+            </>
+          )}
+          {pr.status === 'asked' && !switching ? <Button label={r.askAgain} variant="ghost" onPress={() => setSwitching(true)} style={{ marginTop: 0 }} /> : null}
+          {pr.status !== 'asked' || switching ? (
+            <View style={{ gap: 8 }}>
+              <View style={s.chips}>
+                {SWITCH_METHODS.map(({ m, icon }) => (
+                  <Pressable key={m} accessibilityRole="radio" accessibilityState={{ selected: newMethod === m }} onPress={() => setNewMethod(m)} style={[s.chip, newMethod === m && s.chipOn]}>
+                    <Icon name={icon} size={15} color={newMethod === m ? '#fff' : RIDES} />
+                    <Text style={[s.chipText, newMethod === m && { color: '#fff' }]}>{r.pay[m]}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              {newMethod === 'payer' ? phoneField : null}
+              {newMethod === 'payer' && payerPhone.trim() && !payerMsisdn ? <Text style={[s.small, { color: colors.danger }]}>{r.payerBadNumber}</Text> : null}
+              <Button label={r.payThisWay} onPress={switchPay} disabled={busy || (newMethod === 'payer' && !payerMsisdn)} style={{ marginTop: 0, backgroundColor: RIDES }} />
+            </View>
+          ) : null}
+        </Card>
+      ) : null}
+
       {/* What to do next */}
       {!driver && ride.status === 'requested' && ride.pricing === 'offer' ? <Button label={r.raise} icon="trending-up" variant="ghost" onPress={raise} disabled={busy} /> : null}
       {!driver && ride.status === 'requested' && ride.sharePath ? <Button label={r.share} icon="share-social-outline" variant="ghost" onPress={share} /> : null}
-      {!driver && ['scheduled', 'requested', 'accepted', 'arrived'].includes(ride.status) ? <Button label={r.cancel} variant="ghost" onPress={cancel} disabled={busy} /> : null}
+      {!driver && ['awaiting_payer', 'scheduled', 'requested', 'accepted', 'arrived'].includes(ride.status) ? <Button label={r.cancel} variant="ghost" onPress={cancel} disabled={busy} /> : null}
       {!driver && ride.status === 'expired' ? <Button label={r.tryAgain} onPress={() => router.replace('/rides')} style={{ backgroundColor: RIDES }} /> : null}
 
       {driver && ride.status === 'accepted' ? <Button label={r.arrivedBtn} onPress={() => act('arrived')} disabled={busy} style={{ backgroundColor: RIDES }} /> : null}
@@ -267,6 +345,14 @@ export default function RideScreen() {
           <Text style={s.payTitle}>{r.payEnd(fmt(ride.total))}</Text>
           <Text style={s.payHint}>{r.payEndHint(payDue)}</Text>
           <Button label={r.payEnd(fmt(ride.total))} onPress={payEnd} disabled={busy} variant="ghost" style={{ marginTop: 4 }} />
+          {/* Or ask someone else to pay it, within the same time. */}
+          {pr?.kind === 'after' && pr.status === 'asked' ? (
+            <>
+              <Text style={s.payHint}>{r.askPayWaiting(payerName)}</Text>
+              <Button label={r.shareRequest} icon="share-social-outline" variant="ghost" onPress={shareRequest} style={{ marginTop: 0 }} />
+            </>
+          ) : null}
+          <Button label={r.askPayAfter} icon="people-outline" variant="ghost" onPress={() => setAskOpen(true)} disabled={busy} style={{ marginTop: 0 }} />
         </Card>
       ) : null}
       {!driver && ride.paymentStatus === 'debt' ? <Card style={s.debt}><Text style={s.debtText}>{r.owedNote}</Text></Card> : null}
@@ -282,7 +368,10 @@ export default function RideScreen() {
           ))}
           {ride.refunded > 0 ? <View style={s.line}><Text style={s.small}>{r.refundedLine}</Text><Text style={s.lineAmt}>−{fmt(ride.refunded)}</Text></View> : null}
           <View style={[s.line, s.totalLine]}><Text style={s.name}>{r.total}</Text><Text style={s.name}>{fmt(done ? ride.total + ride.tip - ride.refunded : ride.cancelFee - ride.refunded)}</Text></View>
-          <Text style={s.small}>{ride.paymentStatus === 'paid' || ride.paymentStatus === 'cash' ? r.paidBy[ride.payMethod] : r.payment[ride.paymentStatus]}</Text>
+          {ride.paidBy ? (
+            <View style={s.line}><Text style={s.small}>{r.paidByLine(ride.paidBy.name)}</Text><Text style={s.lineAmt}>{fmt(ride.paidBy.amount)}</Text></View>
+          ) : null}
+          <Text style={s.small}>{ride.paymentStatus === 'paid' || ride.paymentStatus === 'cash' ? (ride.paidBy ? r.payment.paid : r.paidBy[ride.payMethod]) : r.payment[ride.paymentStatus]}</Text>
         </Card>
       ) : null}
 
@@ -329,6 +418,13 @@ export default function RideScreen() {
         ))}
         <TextInput style={[s.input, { marginTop: 8 }]} value={detail} onChangeText={setDetail} placeholder={r.reportDetail} placeholderTextColor={colors.muted} maxLength={1000} multiline />
         <Button label={r.reportSend} onPress={report} disabled={!reason} />
+      </Sheet>
+
+      <Sheet visible={askOpen} title={r.askPayAfter} onClose={() => setAskOpen(false)} typing>
+        <Text style={s.small}>{r.askPayAfterHint(payDue)}</Text>
+        <View style={{ marginTop: 8 }}>{phoneField}</View>
+        {payerPhone.trim() && !payerMsisdn ? <Text style={[s.small, { color: colors.danger, marginTop: 4 }]}>{r.payerBadNumber}</Text> : null}
+        <Button label={r.askPaySend} onPress={askAfter} disabled={busy || !payerMsisdn} style={{ backgroundColor: RIDES }} />
       </Sheet>
 
       {/* Masked chat: no phone numbers either way. */}
@@ -417,4 +513,11 @@ const s = StyleSheet.create({
   quick: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: radius.pill, backgroundColor: '#F4EEFC' },
   quickText: { color: RIDES, fontSize: 12.5, fontWeight: '600' },
   sendBtn: { width: 44, height: 44, borderRadius: 22, backgroundColor: RIDES, alignItems: 'center', justifyContent: 'center' },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 8, borderRadius: radius.pill, backgroundColor: colors.surface, borderWidth: 1, borderColor: colors.border },
+  chipOn: { backgroundColor: RIDES, borderColor: RIDES },
+  chipText: { fontSize: 13.5, fontWeight: '600', color: colors.text },
+  phoneRow: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1.5, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: 12, backgroundColor: colors.surface },
+  prefix: { fontSize: 15, fontWeight: '700', color: colors.muted },
+  phoneInput: { flex: 1, fontSize: 15, color: colors.text, paddingVertical: 12 },
 })

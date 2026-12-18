@@ -8,6 +8,7 @@ import { api } from '../../lib/api'
 import { cartCount, cartTotal, FOOD, FOOD_SOFT, useCart } from '../../lib/food'
 import { fmt } from '../../lib/format'
 import { useHere } from '../../lib/places'
+import { photoUri } from '../../lib/server'
 import { km } from '../../lib/rides'
 import { useMoqoqo } from '../../state/useMoqoqo'
 import { colors, radius } from '../../theme'
@@ -97,7 +98,7 @@ function RestaurantCard({ r }: { r: FoodRestaurantCard }) {
   return (
     <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/food/[id]', params: { id: r.id } })}>
       <Card style={[s.card, dim && { opacity: 0.6 }]}>
-        {r.photo ? <Image source={{ uri: r.photo }} style={s.photo} /> : <View style={[s.photo, s.photoPh]}><Icon name="restaurant" size={28} color={FOOD} /></View>}
+        {r.photo ? <Image source={{ uri: photoUri(r.photo) }} style={s.photo} /> : <View style={[s.photo, s.photoPh]}><Icon name="restaurant" size={28} color={FOOD} /></View>}
         <View style={{ flex: 1, gap: 3 }}>
           <Text style={s.name} numberOfLines={1}>{r.name}</Text>
           <Text style={s.small} numberOfLines={1}>{r.description}</Text>

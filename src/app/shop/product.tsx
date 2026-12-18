@@ -3,11 +3,13 @@ import * as ImagePicker from 'expo-image-picker'
 import { router, useLocalSearchParams } from 'expo-router'
 import { useEffect, useState } from 'react'
 import { ActivityIndicator, Pressable, StyleSheet, Switch, Text, TextInput, View } from 'react-native'
-import type { MarketProduct, MarketProductBody, MarketProductKind, MarketShop } from '../../../shared/api'
+import type { MarketDeliveryPricing, MarketProduct, MarketProductBody, MarketProductKind, MarketShop, RidePlace } from '../../../shared/api'
+import { LocationPicker } from '../../components/LocationPicker'
 import { MARKET, ProductPhoto } from '../../components/Market'
 import { Button, Card, Header, Screen } from '../../components/ui'
 import { useT } from '../../i18n'
 import { api } from '../../lib/api'
+import { fmt } from '../../lib/format'
 import { useLocalized } from '../../lib/services'
 import { useMoqoqo } from '../../state/useMoqoqo'
 import { colors, radius } from '../../theme'
@@ -27,6 +29,9 @@ export default function ShopProduct() {
   const [price, setPrice] = useState('')
   const [stock, setStock] = useState('')
   const [fee, setFee] = useState('')
+  const [perKm, setPerKm] = useState('')
+  const [maxKm, setMaxKm] = useState('')
+  const [shopAt, setShopAt] = useState<RidePlace | null>(null)
   const [codes, setCodes] = useState('')
   const [busy, setBusy] = useState(false)
 
@@ -40,18 +45,29 @@ export default function ShopProduct() {
         setPrice(String(p.price))
         setStock(p.kind === 'digital' || p.stock == null ? '' : String(p.stock))
         setFee(p.deliveryFee ? String(p.deliveryFee) : '')
+        setV((x) => ({ ...x, deliveryPricing: p.deliveryPricing }))
+        setPerKm(p.deliveryPerKm != null ? String(p.deliveryPerKm) : '')
+        setMaxKm(p.deliveryMaxKm != null ? String(p.deliveryMaxKm) : '')
       } else setV((x) => ({ ...x, categoryId: s.categories[0]?.id ?? '' }))
+      // The shop's pin: this item's, or (new item) the one set on another item.
+      const at = p?.shopAt ?? s.products.find((x) => x.shopAt)?.shopAt
+      if (at) setShopAt({ ...at, name: sh.shopAt })
     }).catch(fail)
-  }, [id, fail])
+  }, [id, fail, sh.shopAt])
 
   if (!shop) return <Screen><Header title={id ? sh.edit : sh.newItem} /><ActivityIndicator color={MARKET} style={{ marginTop: 32 }} /></Screen>
   const num = (x: string) => Number(x.replace(',', '.'))
   const digital = v.kind === 'digital'
+  const pricing: MarketDeliveryPricing = v.deliveryPricing ?? 'fixed'
+  const byDistance = v.delivery && pricing === 'distance'
+  const distanceReady = !byDistance || (!!shopAt && num(perKm) >= 0 && perKm.trim() !== '' && num(maxKm) >= 1)
 
   const save = async () => {
     setBusy(true)
     try {
-      const body: MarketProductBody = { ...v, price: num(price), stock: digital || !stock.trim() ? null : Math.floor(num(stock)), deliveryFee: fee ? num(fee) : 0, pickupAddress: v.pickupAddress?.trim() || undefined }
+      const body: MarketProductBody = { ...v, price: num(price), stock: digital || !stock.trim() ? null : Math.floor(num(stock)), deliveryFee: fee ? num(fee) : 0, pickupAddress: v.pickupAddress?.trim() || undefined,
+        deliveryPricing: pricing, deliveryPerKm: byDistance ? num(perKm) : undefined, deliveryMaxKm: byDistance ? num(maxKm) : undefined,
+        shopAt: shopAt ? { lat: shopAt.lat, lng: shopAt.lng } : null }
       const p = saved
         ? await api<MarketProduct>(`/v1/market/products/${saved.id}`, { method: 'PUT', body })
         : await api<MarketProduct>('/v1/market/products', { body })
@@ -138,12 +154,35 @@ export default function ShopProduct() {
           <Toggle label={sh.pickup} value={v.pickup} onChange={(pickup) => setV({ ...v, pickup })} />
           {v.pickup && <TextInput style={s.input} value={v.pickupAddress} onChangeText={(pickupAddress) => setV({ ...v, pickupAddress })} placeholder={sh.pickupAddress} placeholderTextColor={colors.muted} accessibilityLabel={sh.pickupAddress} maxLength={200} />}
           <Toggle label={sh.delivery} value={v.delivery} onChange={(delivery) => setV({ ...v, delivery })} />
-          {v.delivery && <TextInput style={s.input} value={fee} onChangeText={(x) => setFee(x.replace(/[^0-9.,]/g, ''))} keyboardType="decimal-pad" placeholder={sh.deliveryFee} placeholderTextColor={colors.muted} accessibilityLabel={sh.deliveryFee} />}
+          {v.delivery && (
+            <>
+              <Text style={s.label}>{sh.deliveryPricing}</Text>
+              <View style={s.chips}>
+                {(['fixed', 'distance'] as MarketDeliveryPricing[]).map((k) => (
+                  <Chip key={k} on={pricing === k} label={k === 'fixed' ? sh.pricingFixed : sh.pricingDistance} onPress={() => setV({ ...v, deliveryPricing: k })} />
+                ))}
+              </View>
+              <TextInput style={s.input} value={fee} onChangeText={(x) => setFee(x.replace(/[^0-9.,]/g, ''))} keyboardType="decimal-pad" placeholder={byDistance ? sh.baseFee : sh.deliveryFee} placeholderTextColor={colors.muted} accessibilityLabel={byDistance ? sh.baseFee : sh.deliveryFee} />
+              {byDistance && (
+                <>
+                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                    <TextInput style={[s.input, { flex: 1 }]} value={perKm} onChangeText={(x) => setPerKm(x.replace(/[^0-9.,]/g, ''))} keyboardType="decimal-pad" placeholder={sh.perKm} placeholderTextColor={colors.muted} accessibilityLabel={sh.perKm} />
+                    <TextInput style={[s.input, { flex: 1 }]} value={maxKm} onChangeText={(x) => setMaxKm(x.replace(/[^0-9.,]/g, ''))} keyboardType="decimal-pad" placeholder={sh.maxKm} placeholderTextColor={colors.muted} accessibilityLabel={sh.maxKm} />
+                  </View>
+                  {perKm.trim() ? <Text style={s.muted}>{sh.feeExample('5', fmt((fee ? num(fee) : 0) + 5 * num(perKm)))}</Text> : null}
+                  <Text style={s.label}>{sh.shopAt}</Text>
+                  <Text style={s.muted}>{sh.shopAtHint}</Text>
+                  <LocationPicker value={shopAt} onChange={(x) => setShopAt({ ...x, name: x.name || sh.shopAt })} color={MARKET} kind="pickup" />
+                  {!shopAt ? <Text style={s.warn}>{sh.shopNeeded}</Text> : null}
+                </>
+              )}
+            </>
+          )}
         </Card>
       )}
 
       <Card><Toggle label={sh.show} value={v.active} onChange={(active) => setV({ ...v, active })} /></Card>
-      <Button label={sh.save} onPress={save} disabled={busy || !v.title.trim() || !(num(price) > 0) || !v.categoryId} style={{ backgroundColor: MARKET, marginTop: 0 }} />
+      <Button label={sh.save} onPress={save} disabled={busy || !v.title.trim() || !(num(price) > 0) || !v.categoryId || !distanceReady} style={{ backgroundColor: MARKET, marginTop: 0 }} />
 
       {saved && digital && (
         <Card style={{ gap: 8 }}>
@@ -180,6 +219,7 @@ const s = StyleSheet.create({
   label: { color: colors.text, fontSize: 14, fontWeight: '700' },
   body: { color: colors.text, fontSize: 15, flex: 1 },
   muted: { color: colors.muted, fontSize: 13 },
+  warn: { color: colors.danger, fontSize: 13, fontWeight: '700' },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { paddingHorizontal: 12, height: 36, borderRadius: radius.pill, borderWidth: 1, borderColor: '#FBCFE8', alignItems: 'center', justifyContent: 'center', backgroundColor: colors.surface },
   chipOn: { backgroundColor: MARKET, borderColor: MARKET },

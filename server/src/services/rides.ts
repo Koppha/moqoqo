@@ -22,9 +22,11 @@
 // v1 rides (fare held at booking) are marked `prepaid` and settle the old way.
 import type {
   AdminRide, AdminRideAlert, AdminRideDebt, AdminRideDriver, AdminRideReport, Page, Ride, RideDebt, RideDriver, RideDriverBody, RideDriverCard,
-  RideDriverHome, RideDriverStatus, RideEarnings, RideHome, RideMessage, RideOffer, RidePayMethod, RidePaymentStatus, RidePlace, RidePoint,
+  RideDriverHome, RideDriverStatus, RideEarnings, RideHome, RideMessage, RideOffer, RidePayMethod, RidePayMethodBody, RidePaymentStatus,
+  RidePayRequestInfo, RidePayRequestStatus, RidePayRequestView, RidePlace, RidePoint,
   RidePricing, RideQuote, RideReportReason, RideRequestBody, RideSettings, RideShareView, RideStatus, RideSummary, RideType, RideTypeSettings,
 } from '../../../shared/api'
+import { randomBytes } from 'node:crypto'
 import { RIDE_TYPES } from '../../../shared/api'
 import {
   adminDriverItems, approveDriverItems, CAR_PHOTO_KEY, carPhotoOwners, DEFAULT_DRIVER_ITEMS, driverItemUpload, neededItems,
@@ -103,6 +105,10 @@ export const DEFAULT_RIDES: RideSettings = {
   driverItems: DEFAULT_DRIVER_ITEMS,
   newItemGraceDays: 7,
   expiryReminderDays: 30,
+  // "Ask someone to pay": placeholders until ETL confirms.
+  payerEnabled: true,
+  payerMinutes: 5,
+  payerCapFactor: 1.3,
 }
 
 const SETTING_KEYS = Object.keys(DEFAULT_RIDES) as (keyof RideSettings)[]
@@ -128,6 +134,7 @@ export async function setRideSettings(q: Queryable, s: RideSettings): Promise<Ri
   if (!s.types.some((t) => t.enabled)) throw validation('Keep at least one ride type on')
   if (s.maxRadiusKm < s.radiusKm) throw validation('The widest search can’t be smaller than the first one')
   if (s.busyMaxMultiplier < 1) throw validation('The busy-time cap must be 1 or more')
+  if (s.payerCapFactor < 1) throw validation('The payer’s cap must be at least the upfront price (factor 1 or more)')
   if (!/^https:\/\/[^\s/]+\.[^\s/]+(\/\S*)?$/.test(s.geocodeUrl)) throw validation('The place search address must start with https://')
   s = { ...s, driverItems: stampItemDefs(s.driverItems, (await getRideSettings(q)).driverItems) }
   for (const r of s.busyRules) {
@@ -257,10 +264,15 @@ interface RideRow {
   cancel_fee_cents: string | number; payment_status: RidePaymentStatus; pay_due_at: Date | null; refunded_cents: string | number
   offered_driver_id: string | null; offered_at: Date | null; offer_round: number; share_token: string | null
   track_lat: number | null; track_lng: number | null; track_moved_at: Date | null; deviation_alerted_at: Date | null; stop_alerted_at: Date | null
+  rider_msisdn: string | null; rider_user_id: string | null; payer_id: string | null; payer_paid_cents: string | number
+}
+interface PayRequestRow {
+  id: string; ride_id: string; token: string; kind: 'booking' | 'after'; payer_id: string; asked_by: string; cap_cents: string | number
+  status: RidePayRequestStatus; expires_at: Date; decided_at: Date | null; paid_cents: string | number; paid_tx: string | null; created_at: Date
 }
 
-/** Waiting for a driver, or with one. 'scheduled' isn't active yet. */
-const ACTIVE: RideStatus[] = ['requested', 'accepted', 'arrived', 'in_trip']
+/** Waiting for a payer or a driver, or with one. 'scheduled' isn't active yet. */
+const ACTIVE: RideStatus[] = ['awaiting_payer', 'requested', 'accepted', 'arrived', 'in_trip']
 const WITH_DRIVER: RideStatus[] = ['accepted', 'arrived', 'in_trip']
 const firstName = (name: string) => name.trim().split(/\s+/)[0] || name
 const rideUrl = (id: string) => ({ url: `/rides/${id}` })
@@ -347,7 +359,14 @@ function cancelCostCents(s: RideSettings, r: RideRow, now = Date.now()): number 
 async function toRides(q: Queryable, rows: RideRow[], viewerId: string, s: RideSettings): Promise<Ride[]> {
   const driverIds = [...new Set(rows.map((r) => r.driver_id).filter((x): x is string => !!x))]
   const passengerIds = [...new Set(rows.map((r) => r.passenger_id))]
-  const users = await getUsers(q, [...driverIds, ...passengerIds])
+  // "Someone else pays": the latest request on each of the viewer's own bookings (never loaded for a driver's view).
+  const ownIds = rows.filter((r) => r.passenger_id === viewerId).map((r) => r.id)
+  const reqs = ownIds.length
+    ? await q.query<PayRequestRow>('SELECT DISTINCT ON (ride_id) * FROM ride_pay_requests WHERE ride_id = ANY($1) ORDER BY ride_id, created_at DESC', [ownIds])
+    : []
+  const reqBy = new Map(reqs.map((x) => [x.ride_id, x]))
+  const payerIds = [...reqs.map((x) => x.payer_id), ...rows.filter((r) => r.passenger_id === viewerId).map((r) => r.payer_id).filter((x): x is string => !!x)]
+  const users = await getUsers(q, [...driverIds, ...passengerIds, ...payerIds])
   const drivers = driverIds.length ? await q.query<DriverRow>('SELECT * FROM ride_drivers WHERE user_id = ANY($1)', [driverIds]) : []
   const driverBy = new Map(drivers.map((d) => [d.user_id, d]))
   const driverStars = await ratings(q, driverIds, 'driver')
@@ -356,7 +375,9 @@ async function toRides(q: Queryable, rows: RideRow[], viewerId: string, s: RideS
   return rows.map((r) => {
     const as = r.driver_id === viewerId && r.passenger_id !== viewerId ? 'driver' : 'passenger'
     const ride: Ride = {
-      id: r.id, reference: r.reference, as, status: r.status, rideType: r.ride_type, pricing: r.pricing, payMethod: r.pay_method,
+      // The driver is never told someone else pays (to them it's an EcoCash wallet trip).
+      id: r.id, reference: r.reference, as, status: r.status, rideType: r.ride_type, pricing: r.pricing,
+      payMethod: as === 'driver' && r.pay_method === 'payer' ? 'wallet_auto' : r.pay_method,
       paymentStatus: r.payment_status, pickup: pickupOf(r), drop: dropOf(r), stops: stopsOf(r),
       distanceKm: Number(r.distance_km), fare: fromCents(Number(r.fare_cents)), surge: Number(r.surge), night: r.night,
       stopsFee: fromCents(Number(r.stops_cents)), waiting: fromCents(Number(r.waiting_cents)), total: fromCents(totalCents(r)),
@@ -376,7 +397,11 @@ async function toRides(q: Queryable, rows: RideRow[], viewerId: string, s: RideS
     if (stars != null) ride.myStars = stars
     const d = r.driver_id ? driverBy.get(r.driver_id) : undefined
     if (as === 'passenger') {
-      if (['scheduled', 'requested', 'accepted', 'arrived'].includes(r.status)) ride.code = r.code
+      if (['awaiting_payer', 'scheduled', 'requested', 'accepted', 'arrived'].includes(r.status)) ride.code = r.code
+      if (r.rider_msisdn) ride.riderMsisdn = r.rider_msisdn
+      const x = reqBy.get(r.id)
+      if (x) ride.payRequest = payRequestInfo(x, users.get(x.payer_id)?.name ?? '')
+      if (r.payer_id && Number(r.payer_paid_cents) > 0) ride.paidBy = { name: firstName(users.get(r.payer_id)?.name ?? ''), amount: fromCents(Number(r.payer_paid_cents)) }
       if (r.share_token && r.status !== 'cancelled' && r.status !== 'expired') ride.sharePath = `/r/${r.share_token}`
       if (r.status === 'accepted' || r.status === 'arrived') ride.cancelCostNow = fromCents(cancelCostCents(s, r))
       const u = r.driver_id ? users.get(r.driver_id) : undefined
@@ -561,6 +586,8 @@ export async function rideHome(ctx: Ctx, me: UserRow): Promise<RideHome> {
     types: s.types.filter((t) => t.enabled).map((t) => ({ id: t.id, name: t.name, description: t.description, seats: t.seats })),
     offerFareEnabled: s.offerFareEnabled, maxStops: s.maxStops, scheduleLeadMinutes: s.scheduleLeadMinutes, scheduleMaxDays: s.scheduleMaxDays,
     cancelGraceMinutes: s.cancelGraceMinutes, cancelFee: s.cancelFee, waitingGraceMinutes: s.waitingGraceMinutes, waitingPerMinute: s.waitingPerMinute, tipMax: s.tipMax, payAtEndMinutes: s.payAtEndMinutes,
+    payerEnabled: s.payerEnabled, payerMinutes: s.payerMinutes, payerCapFactor: s.payerCapFactor,
+    payRequests: await myPayRequests(ctx.db, me.id),
     current: rides.find((r) => ACTIVE.includes(r.status) || r.paymentStatus === 'awaiting_pin') ?? null,
     upcoming: rides.filter((r) => r.status === 'scheduled'),
     recent: rides.filter((r) => !ACTIVE.includes(r.status) && r.status !== 'scheduled'),
@@ -684,13 +711,30 @@ export async function requestRide(ctx: Ctx, me: UserRow, b: RideRequestBody): Pr
   const stopsCents = Math.round(stops.length * s.stopFee * 100)
   const expected = fareCents + stopsCents
 
+  const riderName = b.riderName?.trim().slice(0, 60) || null
+  // Booking for someone else: their number gets the driver, car, plate, ETA and ride code by SMS. Drivers never see it.
+  let rider: { msisdn: string; userId: string | null } | null = null
+  if (b.riderMsisdn?.trim()) {
+    const msisdn = normalizeMsisdn(b.riderMsisdn, 'riderMsisdn')
+    if (msisdn === me.msisdn) throw validation('That’s your own number. Book without “someone else” to ride yourself')
+    if (!riderName || riderName.length < 2) throw validation('Add the rider’s name')
+    const [u] = await ctx.db.query<{ id: string }>(`SELECT id FROM users WHERE msisdn = $1 AND kind = 'person' AND status = 'active' LIMIT 1`, [msisdn])
+    rider = { msisdn, userId: u?.id ?? null }
+  }
+  // Someone else pays: they approve first (matching waits), and are charged when the trip ends.
+  let payer: UserRow | null = null
+  if (b.payMethod === 'payer') {
+    if (!s.payerEnabled) throw validation('Asking someone to pay isn’t available right now')
+    payer = await findPayer(ctx.db, me, b.payerMsisdn)
+  }
+
   // Nothing is paid now. Wallet: the balance must cover the trip; "automatic" needs the PIN as consent.
   if (b.payMethod === 'wallet_auto') await checkPin(ctx.db, me, b.pin)
-  if (b.payMethod !== 'cash' && !scheduledFor && (await balanceCents(ctx.db, me.id)) < expected) {
+  if ((b.payMethod === 'wallet_auto' || b.payMethod === 'wallet_pin') && !scheduledFor && (await balanceCents(ctx.db, me.id)) < expected) {
     throw new AppError('INSUFFICIENT_FUNDS', `This trip costs about ${formatM(expected)}. Top up your wallet or choose cash`)
   }
-  const riderName = b.riderName?.trim().slice(0, 60) || null
 
+  let sms: Sms | null = null
   const id = await ctx.tx(async (q, out) => {
     const rideId = newId()
     const [{ reference }] = await q.query<{ reference: string }>(`SELECT 'RD-' || lpad(nextval('ride_seq')::text, 6, '0') AS reference`)
@@ -698,19 +742,24 @@ export async function requestRide(ctx: Ctx, me: UserRow, b: RideRequestBody): Pr
     await q.query(
       `INSERT INTO rides (id, reference, client_id, passenger_id, status, pickup_name, pickup_lat, pickup_lng, drop_name, drop_lat, drop_lng,
          distance_km, fare_cents, night, commission_percent, commission_cents, code, expires_at,
-         ride_type, pricing, pay_method, consent_at, surge, duration_min, stops, stops_cents, rider_name, scheduled_for, share_token)
+         ride_type, pricing, pay_method, consent_at, surge, duration_min, stops, stops_cents, rider_name, scheduled_for, share_token,
+         rider_msisdn, rider_user_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18,
-         $19, $20, $21, $22, $23, $24, $25::jsonb, $26, $27, $28, $29)`,
-      [rideId, reference, b.clientId, me.id, scheduledFor ? 'scheduled' : 'requested',
+         $19, $20, $21, $22, $23, $24, $25::jsonb, $26, $27, $28, $29, $30, $31)`,
+      [rideId, reference, b.clientId, me.id, payer ? 'awaiting_payer' : scheduledFor ? 'scheduled' : 'requested',
         b.pickup.name.trim().slice(0, 120) || 'Pickup', b.pickup.lat, b.pickup.lng, b.drop.name.trim().slice(0, 120) || 'Drop-off', b.drop.lat, b.drop.lng,
         km, fareCents, isNight(s, at), s.commissionPercent, commission, randomDigits(4),
-        new Date((scheduledFor ?? new Date()).getTime() + s.offerMinutes * 60_000),
+        // Waiting for a payer: their minutes, then a few more to choose another way to pay.
+        new Date(payer ? Date.now() + (s.payerMinutes + s.offerMinutes) * 60_000 : (scheduledFor ?? new Date()).getTime() + s.offerMinutes * 60_000),
         type.id, b.pricing, b.payMethod, b.payMethod === 'wallet_auto' ? new Date() : null, surge, minutes, JSON.stringify(stops), stopsCents, riderName, scheduledFor,
-        newId().replace(/-/g, '').slice(0, 20)],
+        newId().replace(/-/g, '').slice(0, 20), rider?.msisdn ?? null, rider?.userId ?? null],
     )
-    if (!scheduledFor) await sendOut(ctx, q, out, await rideRow(q, rideId, true), s)
+    const r = await rideRow(q, rideId, true)
+    if (payer) sms = await createPayRequest(q, out, r, payer, me, 'booking', capCents(s, expected), new Date(Date.now() + s.payerMinutes * 60_000), expected)
+    else if (!scheduledFor) await sendOut(ctx, q, out, r, s)
     return rideId
   })
+  await sendSms(ctx, sms, 'ride payer sms')
   return rideFor(ctx, me, id)
 }
 
@@ -759,7 +808,8 @@ export async function raiseFare(ctx: Ctx, me: UserRow, id: string, fare: number,
   const r0 = await rideRow(ctx.db, id)
   if (r0.passenger_id !== me.id) throw notFound('Ride not found')
   if (r0.pay_method === 'wallet_auto' || r0.prepaid) await checkPin(ctx.db, me, pin)
-  if (r0.pay_method !== 'cash' && (await balanceCents(ctx.db, me.id)) < (r0.prepaid ? newCents - Number(r0.fare_cents) : newCents + Number(r0.stops_cents))) {
+  // Someone else pays: their cap stays as approved; anything above it is the passenger's at the end.
+  if (r0.pay_method !== 'cash' && r0.pay_method !== 'payer' && (await balanceCents(ctx.db, me.id)) < (r0.prepaid ? newCents - Number(r0.fare_cents) : newCents + Number(r0.stops_cents))) {
     throw new AppError('INSUFFICIENT_FUNDS', `Your wallet doesn’t cover ${formatM(newCents + Number(r0.stops_cents))}. Top up or offer less`)
   }
   await ctx.tx(async (q, out) => {
@@ -786,13 +836,14 @@ export async function cancelRide(ctx: Ctx, me: UserRow, id: string, reason?: str
   await ctx.tx(async (q, out) => {
     const r = await rideRow(q, id, true)
     if (r.passenger_id === me.id) {
-      if (!['scheduled', 'requested', 'accepted', 'arrived'].includes(r.status)) throw conflict(r.status === 'in_trip' ? 'The trip has started. It can’t be cancelled now' : `This ride is ${r.status}`)
+      if (!['awaiting_payer', 'scheduled', 'requested', 'accepted', 'arrived'].includes(r.status)) throw conflict(r.status === 'in_trip' ? 'The trip has started. It can’t be cancelled now' : `This ride is ${r.status}`)
       const cost = cancelCostCents(s, r)
       if (r.prepaid) await releaseFunds(ctx, q, out, 'ride_refund', r.passenger_id, Number(r.fare_cents), `Ride ${r.reference} · cancelled: fare back`)
       await q.query(
         `UPDATE rides SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'passenger', cancel_reason = $2, cancel_fee_cents = $3, offered_driver_id = NULL, updated_at = now() WHERE id = $1`,
         [id, why, cost],
       )
+      await closePayRequests(q, out, r, `${firstName(me.name)} cancelled ride ${r.reference}. Nothing was taken from you.`)
       if (r.driver_id) {
         out.notify({ userIds: [r.driver_id], category: 'requests', title: 'Ride cancelled', body: `The passenger cancelled ${r.reference}.${cost ? ` You get a ${formatM(cost)} cancellation fee.` : ''}`, data: { url: '/rides/driver' } })
       }
@@ -860,7 +911,340 @@ export async function payRide(ctx: Ctx, me: UserRow, id: string, pin: string): P
   if (r.payment_status !== 'awaiting_pin') throw conflict(r.payment_status === 'paid' ? 'This trip is already paid' : 'Nothing to pay for this ride')
   await checkPin(ctx.db, me, pin)
   await chargeWallet(ctx, id)
+  // Paid it themselves: a request to someone else for this trip isn't needed any more.
+  await ctx.db.query(`UPDATE ride_pay_requests SET status = 'cancelled', updated_at = now() WHERE ride_id = $1 AND status = 'asked'`, [id])
   return rideFor(ctx, me, id)
+}
+
+// ---------- someone else pays ----------
+//
+// At booking (pay method 'payer'): the payer gets an in-app request and an SMS with a link, and approves with their
+// PIN (consent and a balance check; nothing moves). Matching starts only then. Unanswered after payerMinutes, or
+// declined: the passenger picks another way to pay, the trip is kept. When the trip ends the payer is charged up to the
+// cap (upfront price × payerCapFactor); anything above comes from the passenger's wallet or is the passenger's debt.
+// A payer who is short at the end pays nothing: the driver is paid anyway and the PASSENGER owes it.
+// After a "PIN at the end" trip the passenger can also ask someone to pay the exact total within the pay window.
+// Privacy: the payer sees the passenger's name and the route; the driver never learns there is a payer.
+
+interface Sms { to: string; text: string }
+const APP_PAY_LINK = (token: string) => `moqoqo://rides/pay/${token}`
+const shareBase = () => process.env.RIDES_SHARE_BASE_URL?.trim().replace(/\/+$/, '') || ''
+const capCents = (s: RideSettings, expectedCents: number) => Math.round(expectedCents * Math.max(1, s.payerCapFactor))
+
+async function sendSms(ctx: Ctx, sms: Sms | null, what: string) {
+  if (sms?.to) await ctx.notifier.sms.send(sms.to, sms.text).catch((err: Error) => ctx.log.warn({ err: err.message }, `${what} failed`))
+}
+
+/** The payer: an active EcoCash person, not the passenger. */
+async function findPayer(q: Queryable, me: UserRow, raw: string | undefined): Promise<UserRow> {
+  if (!raw?.trim()) throw validation('Enter the EcoCash number of who should pay')
+  const msisdn = normalizeMsisdn(raw, 'payerMsisdn')
+  if (msisdn === me.msisdn) throw validation('That’s your own number. Choose another way to pay')
+  const [u] = await q.query<UserRow>(`SELECT * FROM users WHERE msisdn = $1 AND kind = 'person' AND status = 'active' LIMIT 1`, [msisdn])
+  if (!u) throw validation('That number doesn’t have an EcoCash wallet. Ask someone who uses EcoCash')
+  return u
+}
+
+function payRequestInfo(x: PayRequestRow, payerName: string): RidePayRequestInfo {
+  return {
+    token: x.token, kind: x.kind, payerName: firstName(payerName || 'EcoCash user'), status: x.status, cap: fromCents(Number(x.cap_cents)),
+    paid: fromCents(Number(x.paid_cents)), expiresAt: iso(x.expires_at), appLink: APP_PAY_LINK(x.token), webPath: `/rp/${x.token}`,
+  }
+}
+
+/** Creates the request (replacing any open one on the ride), tells the payer in the app, and returns the SMS to send after the transaction. */
+async function createPayRequest(
+  q: Queryable, out: Outbox, r: RideRow, payer: UserRow, asker: UserRow, kind: 'booking' | 'after', cap: number, expiresAt: Date, estimate: number,
+): Promise<Sms> {
+  await q.query(`UPDATE ride_pay_requests SET status = 'cancelled', updated_at = now() WHERE ride_id = $1 AND status = 'asked'`, [r.id])
+  const token = randomBytes(12).toString('hex')
+  await q.query(
+    'INSERT INTO ride_pay_requests (id, ride_id, token, kind, payer_id, asked_by, cap_cents, expires_at) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)',
+    [newId(), r.id, token, kind, payer.id, asker.id, cap, expiresAt],
+  )
+  const mins = Math.max(1, Math.ceil((expiresAt.getTime() - Date.now()) / 60_000))
+  const amount = kind === 'booking' ? `about ${formatM(estimate)}, at most ${formatM(cap)}` : formatM(cap)
+  const body = `${asker.name} asks you to pay for an EcoCash ride (${routeText(r)}), ${amount}. ${kind === 'booking' ? 'Approve' : 'Pay'} with your PIN within ${mins} min.`
+  out.notify({ userIds: [payer.id], category: 'requests', title: 'Pay for a ride?', body, data: { url: `/rides/pay/${token}` }, channels: ['push'] })
+  const base = shareBase()
+  return { to: payer.msisdn ?? '', text: `EcoCash Super App: ${body} Open: ${APP_PAY_LINK(token)}${base ? ` or ${base}/rp/${token}` : ''}` }
+}
+
+/** The ride ended without a trip (cancelled, no driver): open or approved requests close; payers are told nothing was taken. */
+async function closePayRequests(q: Queryable, out: Outbox, r: RideRow, text: string) {
+  const closed = await q.query<{ payer_id: string; token: string }>(
+    `UPDATE ride_pay_requests SET status = 'cancelled', updated_at = now() WHERE ride_id = $1 AND status IN ('asked', 'approved') RETURNING payer_id, token`, [r.id])
+  for (const x of closed) out.notify({ userIds: [x.payer_id], category: 'requests', title: 'Ride cancelled', body: text, data: { url: `/rides/pay/${x.token}` }, channels: ['push'] })
+}
+
+async function payRequestRow(q: Queryable, token: string, lock = false): Promise<PayRequestRow | null> {
+  const [x] = await q.query<PayRequestRow>(`SELECT * FROM ride_pay_requests WHERE token = $1${lock ? ' FOR UPDATE' : ''}`, [token])
+  return x ?? null
+}
+
+async function toPayRequestViews(q: Queryable, rows: PayRequestRow[]): Promise<RidePayRequestView[]> {
+  if (!rows.length) return []
+  const s = await getRideSettings(q)
+  const rides = await q.query<RideRow>('SELECT * FROM rides WHERE id = ANY($1)', [[...new Set(rows.map((x) => x.ride_id))]])
+  const byId = new Map(rides.map((r) => [r.id, r]))
+  const users = await getUsers(q, rows.map((x) => x.asked_by))
+  return rows.flatMap((x) => {
+    const r = byId.get(x.ride_id)
+    if (!r) return []
+    const open = x.status === 'asked' && new Date(x.expires_at).getTime() > Date.now()
+    const v: RidePayRequestView = {
+      token: x.token, kind: x.kind, status: x.status, askedBy: users.get(x.asked_by)?.name ?? '', reference: r.reference, rideStatus: r.status,
+      rideType: r.ride_type, rideTypeName: typeOf(s, r.ride_type).name, pricing: r.pricing, pickup: pickupOf(r), drop: dropOf(r), stops: stopsOf(r),
+      estimate: fromCents(x.kind === 'booking' ? Number(r.fare_cents) + Number(r.stops_cents) : Number(x.cap_cents)),
+      cap: fromCents(Number(x.cap_cents)), paid: fromCents(Number(x.paid_cents)), expiresAt: iso(x.expires_at),
+      canDecide: open && (x.kind === 'booking' ? r.status === 'awaiting_payer' : r.payment_status === 'awaiting_pin'),
+      createdAt: iso(x.created_at),
+    }
+    if (r.rider_name) v.riderName = r.rider_name
+    // The live trip, once they've agreed to pay (the same no-numbers share page).
+    if ((x.status === 'approved' || x.status === 'paid' || x.status === 'short') && r.share_token && r.status !== 'cancelled' && r.status !== 'expired') v.sharePath = `/r/${r.share_token}`
+    return [v]
+  })
+}
+
+/** Rides others asked me to pay for: waiting ones first, then the latest. */
+async function myPayRequests(q: Queryable, userId: string): Promise<RidePayRequestView[]> {
+  const rows = await q.query<PayRequestRow>(
+    `SELECT * FROM ride_pay_requests WHERE payer_id = $1 ORDER BY (status = 'asked' AND expires_at > now()) DESC, created_at DESC LIMIT 10`, [userId])
+  return toPayRequestViews(q, rows)
+}
+
+/** GET /v1/rides/pay/:token: only the person asked to pay can open it. */
+export async function payRequestFor(ctx: Ctx, me: UserRow, token: string): Promise<RidePayRequestView> {
+  await sweep(ctx)
+  const x = await payRequestRow(ctx.db, token)
+  if (!x || x.payer_id !== me.id) throw notFound('This pay request isn’t for you')
+  return (await toPayRequestViews(ctx.db, [x]))[0]
+}
+
+const requestClosed = (x: PayRequestRow) =>
+  conflict(x.status === 'approved' ? 'You already approved this' : x.status === 'paid' ? 'You already paid this' : x.status === 'declined' ? 'You said no to this' : 'This request has ended')
+
+/**
+ * The payer says yes with their PIN. At booking: consent and a balance check (nothing moves); matching starts now.
+ * After a "PIN at the end" trip: the exact total is paid now (short: top up and try again within the time).
+ */
+export async function approvePayRequest(ctx: Ctx, me: UserRow, token: string, pin: string): Promise<RidePayRequestView> {
+  await sweep(ctx)
+  const x0 = await payRequestRow(ctx.db, token)
+  if (!x0 || x0.payer_id !== me.id) throw notFound('This pay request isn’t for you')
+  await checkPin(ctx.db, me, pin)
+  const s = await getRideSettings(ctx.db)
+  await ctx.tx(async (q, out) => {
+    const x = (await payRequestRow(q, token, true))!
+    if (x.status !== 'asked') throw requestClosed(x)
+    if (new Date(x.expires_at).getTime() <= Date.now()) throw conflict('This request has expired')
+    const r = await rideRow(q, x.ride_id, true)
+    const asker = (await getUsers(q, [r.passenger_id])).get(r.passenger_id)
+    const askerFirst = firstName(asker?.name ?? 'the passenger')
+    if (x.kind === 'after') {
+      if (r.payment_status !== 'awaiting_pin') throw conflict(r.payment_status === 'paid' ? 'This trip is already paid' : 'This trip doesn’t need paying any more')
+      const total = totalCents(r)
+      const tx = await move(ctx, q, out, me.id, null, total, `Ride ${r.reference} for ${askerFirst} · ${routeText(r)}`)
+      if (r.driver_id) {
+        await releaseFunds(ctx, q, out, 'ride_payout', r.driver_id, payoutCents(r),
+          `Ride ${r.reference} · ${routeText(r)} (fare ${formatM(total)} less ${Number(r.commission_percent)}% commission)`)
+      }
+      await q.query(`UPDATE rides SET payment_status = 'paid', pay_due_at = NULL, payer_id = $2, payer_paid_cents = $3, updated_at = now() WHERE id = $1`, [r.id, me.id, total])
+      await q.query(`UPDATE ride_pay_requests SET status = 'paid', paid_cents = $2, paid_tx = $3, decided_at = now(), updated_at = now() WHERE id = $1`, [x.id, total, tx])
+      out.notify({ userIds: [r.passenger_id], category: 'money', title: 'Trip paid', body: `${firstName(me.name)} paid ${formatM(total)} for ${r.reference} (${routeText(r)}). Rate your driver.`, data: rideUrl(r.id) })
+      out.notify({ userIds: [me.id], category: 'money', title: 'Ride paid', body: `You paid ${formatM(total)} for ${askerFirst}’s ride ${r.reference} (${routeText(r)}).`, data: { url: `/rides/pay/${x.token}` }, channels: ['push'] })
+      if (r.driver_id) out.notify({ userIds: [r.driver_id], category: 'money', title: 'Fare received', body: `${formatM(payoutCents(r))} for ${r.reference} is in your EcoCash wallet.`, data: rideUrl(r.id), channels: ['push'] })
+      return
+    }
+    if (r.status !== 'awaiting_payer') throw conflict('This ride doesn’t need you any more')
+    const expected = Number(r.fare_cents) + Number(r.stops_cents)
+    if ((await balanceCents(q, me.id)) < expected) throw new AppError('INSUFFICIENT_FUNDS', `This trip costs about ${formatM(expected)}. Top up your wallet to approve`)
+    await q.query(`UPDATE ride_pay_requests SET status = 'approved', decided_at = now(), updated_at = now() WHERE id = $1`, [x.id])
+    const next: RideStatus = r.scheduled_for ? 'scheduled' : 'requested'
+    await q.query(
+      `UPDATE rides SET status = $2, payer_id = $3, consent_at = now(), expires_at = $4, offered_driver_id = NULL, offered_at = NULL, offer_round = 0, updated_at = now() WHERE id = $1`,
+      [r.id, next, me.id, new Date((r.scheduled_for ? new Date(r.scheduled_for).getTime() : Date.now()) + s.offerMinutes * 60_000)],
+    )
+    out.notify({
+      userIds: [r.passenger_id], category: 'requests', title: `${firstName(me.name)} will pay`,
+      body: `${firstName(me.name)} agreed to pay for ${r.reference}. ${next === 'requested' ? 'We’re finding your driver.' : 'We’ll find your driver before the time.'}`, data: rideUrl(r.id),
+    })
+    if (next === 'requested') await sendOut(ctx, q, out, await rideRow(q, r.id), s)
+  })
+  return payRequestFor(ctx, me, token)
+}
+
+/** The payer says no. The passenger is told and can pick another way to pay (the trip is kept). */
+export async function declinePayRequest(ctx: Ctx, me: UserRow, token: string): Promise<RidePayRequestView> {
+  const s = await getRideSettings(ctx.db)
+  await ctx.tx(async (q, out) => {
+    const x = await payRequestRow(q, token, true)
+    if (!x || x.payer_id !== me.id) throw notFound('This pay request isn’t for you')
+    if (x.status !== 'asked') throw requestClosed(x)
+    await q.query(`UPDATE ride_pay_requests SET status = 'declined', decided_at = now(), updated_at = now() WHERE id = $1`, [x.id])
+    const r = await rideRow(q, x.ride_id, true)
+    if (x.kind === 'booking' && r.status === 'awaiting_payer') {
+      await q.query(`UPDATE rides SET expires_at = now() + make_interval(mins => $2), updated_at = now() WHERE id = $1`, [r.id, s.offerMinutes])
+      out.notify({
+        userIds: [r.passenger_id], category: 'requests', title: 'Choose another way to pay',
+        body: `${firstName(me.name)} can’t pay for ${r.reference}. Open the ride to choose another way to pay; your trip is kept for ${s.offerMinutes} min.`, data: rideUrl(r.id),
+      })
+    } else {
+      out.notify({ userIds: [r.passenger_id], category: 'requests', title: 'Pay for your trip', body: `${firstName(me.name)} can’t pay for ${r.reference}. Pay it with your PIN before the time is up.`, data: rideUrl(r.id) })
+    }
+  })
+  return (await toPayRequestViews(ctx.db, [(await payRequestRow(ctx.db, token))!]))[0]
+}
+
+/** While waiting for a payer (or after they said no or didn't answer): pay another way, or ask someone else. */
+export async function changePayMethod(ctx: Ctx, me: UserRow, id: string, b: RidePayMethodBody): Promise<Ride> {
+  await sweep(ctx)
+  const s = await getRideSettings(ctx.db)
+  const r0 = await rideRow(ctx.db, id)
+  if (r0.passenger_id !== me.id) throw notFound('Ride not found')
+  if (r0.status !== 'awaiting_payer') throw conflict(r0.status === 'expired' ? 'This booking has expired. Book again' : 'You can change how to pay only before a driver is being found')
+  const expected = Number(r0.fare_cents) + Number(r0.stops_cents)
+  let payer: UserRow | null = null
+  if (b.payMethod === 'payer') {
+    if (!s.payerEnabled) throw validation('Asking someone to pay isn’t available right now')
+    payer = await findPayer(ctx.db, me, b.payerMsisdn)
+  }
+  if (b.payMethod === 'wallet_auto') await checkPin(ctx.db, me, b.pin)
+  if ((b.payMethod === 'wallet_auto' || b.payMethod === 'wallet_pin') && !r0.scheduled_for && (await balanceCents(ctx.db, me.id)) < expected) {
+    throw new AppError('INSUFFICIENT_FUNDS', `This trip costs about ${formatM(expected)}. Top up your wallet or choose cash`)
+  }
+  let sms: Sms | null = null
+  await ctx.tx(async (q, out) => {
+    const r = await rideRow(q, id, true)
+    if (r.status !== 'awaiting_payer') throw conflict('You can change how to pay only before a driver is being found')
+    await q.query(`UPDATE ride_pay_requests SET status = 'cancelled', updated_at = now() WHERE ride_id = $1 AND status = 'asked'`, [id])
+    if (payer) {
+      await q.query(`UPDATE rides SET pay_method = 'payer', consent_at = NULL, expires_at = $2, updated_at = now() WHERE id = $1`,
+        [id, new Date(Date.now() + (s.payerMinutes + s.offerMinutes) * 60_000)])
+      sms = await createPayRequest(q, out, r, payer, me, 'booking', capCents(s, expected), new Date(Date.now() + s.payerMinutes * 60_000), expected)
+      return
+    }
+    const next: RideStatus = r.scheduled_for ? 'scheduled' : 'requested'
+    await q.query(
+      `UPDATE rides SET pay_method = $2, consent_at = $3, status = $4, expires_at = $5, offered_driver_id = NULL, offered_at = NULL, offer_round = 0, updated_at = now() WHERE id = $1`,
+      [id, b.payMethod, b.payMethod === 'wallet_auto' ? new Date() : null, next, new Date((r.scheduled_for ? new Date(r.scheduled_for).getTime() : Date.now()) + s.offerMinutes * 60_000)],
+    )
+    if (next === 'requested') await sendOut(ctx, q, out, await rideRow(q, id), s)
+  })
+  await sendSms(ctx, sms, 'ride payer sms')
+  return rideFor(ctx, me, id)
+}
+
+/** After a "PIN at the end" trip: ask someone else to pay the total (within the same pay window). */
+export async function askPayerAfter(ctx: Ctx, me: UserRow, id: string, payerMsisdn: string): Promise<Ride> {
+  const s = await getRideSettings(ctx.db)
+  if (!s.payerEnabled) throw validation('Asking someone to pay isn’t available right now')
+  const r0 = await rideRow(ctx.db, id)
+  if (r0.passenger_id !== me.id) throw notFound('Ride not found')
+  if (r0.payment_status !== 'awaiting_pin') throw conflict(r0.payment_status === 'paid' ? 'This trip is already paid' : 'Nothing to pay for this ride')
+  const payer = await findPayer(ctx.db, me, payerMsisdn)
+  let sms: Sms | null = null
+  await ctx.tx(async (q, out) => {
+    const r = await rideRow(q, id, true)
+    if (r.payment_status !== 'awaiting_pin' || !r.pay_due_at || new Date(r.pay_due_at).getTime() <= Date.now()) throw conflict('The time to pay for this trip is up')
+    sms = await createPayRequest(q, out, r, payer, me, 'after', totalCents(r), new Date(r.pay_due_at), totalCents(r))
+  })
+  await sendSms(ctx, sms, 'ride payer sms')
+  return rideFor(ctx, me, id)
+}
+
+/**
+ * The trip ended and someone else agreed to pay: they're charged up to the cap; anything above it comes from the
+ * passenger's wallet, or the passenger owes it. Payer short: they pay nothing, the driver is paid anyway, and the
+ * passenger owes the whole trip.
+ */
+async function chargePayer(ctx: Ctx, rideId: string) {
+  const r0 = await rideRow(ctx.db, rideId)
+  const [x] = await ctx.db.query<PayRequestRow>(
+    `SELECT * FROM ride_pay_requests WHERE ride_id = $1 AND kind = 'booking' AND status = 'approved' ORDER BY created_at DESC LIMIT 1`, [rideId])
+  if (!x) {
+    // No approved payer (shouldn't happen): the passenger pays, as with the wallet.
+    try { await chargeWallet(ctx, rideId) } catch { await payDriverAndRecordDebt(ctx, rideId, 'Your wallet didn’t have enough money when the trip ended.') }
+    return
+  }
+  const users = await getUsers(ctx.db, [x.payer_id, r0.passenger_id])
+  const payerFirst = firstName(users.get(x.payer_id)?.name ?? 'Your payer')
+  const passengerFirst = firstName(users.get(r0.passenger_id)?.name ?? 'the passenger')
+  const total = totalCents(r0)
+  const part = Math.min(total, Number(x.cap_cents))
+  let settled = false
+  try {
+    await ctx.tx(async (q, out) => {
+      const r = await rideRow(q, rideId, true)
+      if (r.payment_status !== 'pending') { settled = true; return }
+      const tx = await move(ctx, q, out, x.payer_id, null, part, `Ride ${r.reference} for ${passengerFirst} · ${routeText(r)}`)
+      await q.query(`UPDATE ride_pay_requests SET status = 'paid', paid_cents = $2, paid_tx = $3, updated_at = now() WHERE id = $1`, [x.id, part, tx])
+      await q.query('UPDATE rides SET payer_paid_cents = $2, updated_at = now() WHERE id = $1', [rideId, part])
+      out.notify({
+        userIds: [x.payer_id], category: 'money', title: 'Ride paid',
+        body: `You paid ${formatM(part)} for ${passengerFirst}’s ride ${r.reference} (${routeText(r)}).`, data: { url: `/rides/pay/${x.token}` }, channels: ['push'],
+      })
+    })
+  } catch (err) {
+    ctx.log.info({ err: (err as Error).message, ride: rideId }, 'ride payer short: the passenger owes it')
+    await ctx.db.query(`UPDATE ride_pay_requests SET status = 'short', updated_at = now() WHERE id = $1 AND status = 'approved'`, [x.id])
+    void ctx.notifier.send({
+      userIds: [x.payer_id], category: 'money', title: 'Ride not paid',
+      body: `Your wallet didn’t have enough to pay for ${passengerFirst}’s ride ${r0.reference}. Nothing was taken from you; ${passengerFirst} owes it.`,
+      data: { url: `/rides/pay/${x.token}` }, channels: ['push'],
+    })
+    await payDriverAndRecordDebt(ctx, rideId, `${payerFirst}’s wallet didn’t have enough money when the trip ended, so the driver was paid and you owe it.`)
+    return
+  }
+  if (settled) return
+  const rest = total - part
+  let restPaid = true
+  if (rest > 0) {
+    try {
+      await ctx.tx((q, out) => move(ctx, q, out, r0.passenger_id, null, rest, `Ride ${r0.reference} · above what ${payerFirst} covers`))
+    } catch {
+      restPaid = false
+    }
+  }
+  await ctx.tx(async (q, out) => {
+    const r = await rideRow(q, rideId, true)
+    if (r.payment_status !== 'pending') return
+    if (r.driver_id) {
+      await releaseFunds(ctx, q, out, 'ride_payout', r.driver_id, payoutCents(r),
+        `Ride ${r.reference} · ${routeText(r)} (fare ${formatM(total)} less ${Number(r.commission_percent)}% commission)`)
+    }
+    if (!restPaid) {
+      await q.query(`INSERT INTO ride_debts (id, ride_id, user_id, amount_cents, reason) VALUES ($1, $2, $3, $4, $5)`,
+        [newId(), r.id, r.passenger_id, rest, `Above what ${payerFirst} covers (${formatM(part)}), and your wallet didn’t have enough.`])
+    }
+    await q.query(`UPDATE rides SET payment_status = $2, pay_due_at = NULL, updated_at = now() WHERE id = $1`, [r.id, restPaid ? 'paid' : 'debt'])
+    const body = rest <= 0
+      ? `${payerFirst} paid ${formatM(total)} for ${r.reference} (${routeText(r)}). Rate your driver.`
+      : restPaid
+        ? `${payerFirst} paid ${formatM(part)} (their limit) for ${r.reference}. The other ${formatM(rest)} came from your wallet.`
+        : `${payerFirst} paid ${formatM(part)} (their limit) for ${r.reference}. You owe the other ${formatM(rest)}: pay it in Rides to book again.`
+    out.notify({ userIds: [r.passenger_id], category: 'money', title: restPaid ? 'Trip paid' : 'You owe for a ride', body, data: rideUrl(r.id) })
+    if (r.driver_id) out.notify({ userIds: [r.driver_id], category: 'money', title: 'Fare received', body: `${formatM(payoutCents(r))} for ${r.reference} is in your EcoCash wallet.`, data: rideUrl(r.id), channels: ['push'] })
+  })
+}
+
+/** The public page behind the link in the payer's SMS: no names or amounts, just a way into the app. */
+export function payRequestPage(token: string, open: boolean): string {
+  const head = '<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+    + '<meta name="robots" content="noindex"><title>EcoCash Rides · pay request</title><style>body{font-family:system-ui,sans-serif;margin:0;background:#f5f3ff;color:#1f2937}'
+    + '.c{max-width:480px;margin:0 auto;padding:20px}.card{background:#fff;border-radius:16px;padding:16px;margin:12px 0;box-shadow:0 1px 3px rgba(0,0,0,.08)}'
+    + 'h1{font-size:20px;margin:0 0 8px}.m{color:#6b7280;font-size:14px}.b{display:inline-block;background:#5b2c9f;color:#fff;border-radius:999px;padding:12px 18px;text-decoration:none;font-weight:700}</style></head>'
+  if (!open) return `${head}<body><div class="c"><div class="card"><h1>This pay request has ended</h1><p class="m">It was answered, cancelled or ran out of time.</p></div></div></body></html>`
+  return `${head}<body><div class="c"><div class="card"><h1>Someone asked you to pay for an EcoCash ride</h1>
+<p class="m">Open it in the EcoCash Super App to see who asked, the trip and the amount, and to approve with your PIN.</p>
+<p><a class="b" href="${esc(APP_PAY_LINK(token))}">Open in EcoCash</a></p></div></div></body></html>`
+}
+
+/** Is there an open request behind this token (for the public page)? */
+export async function payRequestOpen(q: Queryable, token: string): Promise<boolean> {
+  const x = await payRequestRow(q, token)
+  return !!x && x.status === 'asked' && new Date(x.expires_at).getTime() > Date.now()
 }
 
 export async function payDebt(ctx: Ctx, me: UserRow, debtId: string, pin: string): Promise<{ ok: true }> {
@@ -969,7 +1353,7 @@ export async function shareView(ctx: Ctx, token: string): Promise<RideShareView 
 }
 
 const STATUS_TEXT: Record<RideStatus, string> = {
-  scheduled: 'Booked for later', requested: 'Finding a driver', accepted: 'Driver on the way to the pickup', arrived: 'Driver at the pickup',
+  awaiting_payer: 'Waiting for the payer to approve', scheduled: 'Booked for later', requested: 'Finding a driver', accepted: 'Driver on the way to the pickup', arrived: 'Driver at the pickup',
   in_trip: 'On the way', completed: 'Arrived', cancelled: 'Cancelled', expired: 'No driver',
 }
 const esc = (t: string) => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
@@ -1282,7 +1666,8 @@ export async function driverOffers(ctx: Ctx, me: UserRow): Promise<RideOffer[]> 
   const stars = await ratings(ctx.db, near.map((x) => x.r.passenger_id), 'passenger')
   return near.map(({ r, km }) => {
     const o: RideOffer = {
-      id: r.id, reference: r.reference, rideType: r.ride_type, pricing: r.pricing, payMethod: r.pay_method,
+      // Never tells the driver someone else pays.
+      id: r.id, reference: r.reference, rideType: r.ride_type, pricing: r.pricing, payMethod: r.pay_method === 'payer' ? 'wallet_auto' : r.pay_method,
       pickup: pickupOf(r), drop: dropOf(r), stops: stopsOf(r).length, distanceKm: Number(r.distance_km), toPickupKm: round2(km * ROAD_FACTOR),
       fare: fromCents(totalCents(r)), payout: fromCents(payoutCents(r)), expiresAt: iso(r.expires_at),
       passenger: { name: firstName(users.get(r.passenger_id)?.name ?? 'Passenger'), rating: stars.get(r.passenger_id)?.rating ?? null },
@@ -1307,6 +1692,7 @@ export async function declineRide(ctx: Ctx, me: UserRow, id: string): Promise<{ 
 export async function acceptRide(ctx: Ctx, me: UserRow, id: string): Promise<Ride> {
   await sweep(ctx)
   const s = await getRideSettings(ctx.db)
+  let riderSms: Sms | null = null
   await ctx.tx(async (q, out) => {
     const d = await requireApproved(q, me)
     if (!d.online) throw conflict('Go online to take rides')
@@ -1328,11 +1714,29 @@ export async function acceptRide(ctx: Ctx, me: UserRow, id: string): Promise<Rid
       const now = await rideRow(q, id)
       throw conflict(now.status === 'requested' ? (now.pricing === 'fixed' ? 'Too late: this trip went to another driver' : 'This request has expired') : 'Another driver already took this ride')
     }
+    const car = `${d.vehicle_colour} ${d.vehicle_make} ${d.vehicle_model} (${d.vehicle_plate})`
     out.notify({
       userIds: [r.passenger_id], category: 'requests', title: 'Driver on the way',
-      body: `${me.name} is coming in a ${d.vehicle_colour} ${d.vehicle_make} ${d.vehicle_model} (${d.vehicle_plate}). Your ride code is ${r.code}.`, data: rideUrl(id),
+      body: r.rider_msisdn
+        ? `${me.name} is coming for ${r.rider_name ?? 'your rider'} in a ${car}. We sent ${r.rider_name ?? 'them'} the ride code ${r.code} by SMS.`
+        : `${me.name} is coming in a ${car}. Your ride code is ${r.code}.`,
+      data: rideUrl(id),
     })
+    // Booked for someone else: the rider gets the driver, car, plate, ETA, ride code and the trip link by SMS (and in
+    // the app if they use EcoCash). Their number is never shown to the driver.
+    if (r.rider_msisdn) {
+      const booker = (await getUsers(q, [r.passenger_id])).get(r.passenger_id)
+      const eta = d.lat != null && d.lng != null ? etaMinutes(distanceKm({ lat: Number(d.lat), lng: Number(d.lng) }, pickupOf(r))) : null
+      const base = shareBase()
+      const text = `${firstName(booker?.name ?? 'Someone')} booked you an EcoCash ride, ${r.reference} (${routeText(r)}). Driver ${firstName(me.name)}, ${car}`
+        + `${eta ? `, about ${eta} min away` : ''}. Your ride code is ${r.code}: tell the driver when you get in.${base && r.share_token ? ` Follow the trip: ${base}/r/${r.share_token}` : ''}`
+      riderSms = { to: r.rider_msisdn, text: `EcoCash Super App: ${text}` }
+      if (r.rider_user_id && r.rider_user_id !== r.passenger_id) {
+        out.notify({ userIds: [r.rider_user_id], category: 'requests', title: 'Your driver is on the way', body: text, data: { url: '/rides' }, channels: ['push'] })
+      }
+    }
   })
+  await sendSms(ctx, riderSms, 'ride rider sms')
   return rideFor(ctx, me, id)
 }
 
@@ -1400,6 +1804,7 @@ export async function completeTrip(ctx: Ctx, me: UserRow, id: string): Promise<R
     const waiting = Math.max(0, waitedMin - s.waitingGraceMinutes) * Math.round(s.waitingPerMinute * 100)
     const total = Number(r.fare_cents) + Number(r.stops_cents) + waiting
     const commission = Math.round((total * Number(r.commission_percent)) / 100)
+    // wallet_auto and payer: 'pending' until taken just below.
     const status: RidePaymentStatus = r.pay_method === 'cash' ? 'cash' : r.pay_method === 'wallet_pin' ? 'awaiting_pin' : 'pending'
     await q.query(
       `UPDATE rides SET status = 'completed', completed_at = now(), waiting_cents = $2, final_cents = $3, commission_cents = $4, payment_status = $5,
@@ -1425,6 +1830,7 @@ export async function completeTrip(ctx: Ctx, me: UserRow, id: string): Promise<R
       await payDriverAndRecordDebt(ctx, id, 'Your wallet didn’t have enough money when the trip ended.')
     }
   }
+  if (method === 'payer') await chargePayer(ctx, id)
   if (method === 'cash') {
     const r = await rideRow(ctx.db, id)
     await debitDriverOrOwe(ctx, me.id, Number(r.commission_cents), `${Number(r.commission_percent)}% commission on cash trip ${r.reference}`)
@@ -1475,6 +1881,30 @@ async function runSweep(ctx: Ctx): Promise<void> {
     if (r.status !== 'requested' || (r.offered_at && new Date(r.offered_at).getTime() > Date.now() - s.acceptSeconds * 1000)) return
     await dispatchNext(ctx, q, out, r, s)
   }))
+  // "Someone else pays": requests the payer didn't answer in time. At booking the passenger picks another way to pay.
+  const unanswered = await ctx.db.query<{ id: string }>(`SELECT id FROM ride_pay_requests WHERE status = 'asked' AND expires_at <= now() LIMIT 100`)
+  await each(ctx, unanswered, 'pay request expiry', (id) => ctx.tx(async (q, out) => {
+    const [x] = await q.query<PayRequestRow>('SELECT * FROM ride_pay_requests WHERE id = $1 FOR UPDATE', [id])
+    if (!x || x.status !== 'asked' || new Date(x.expires_at).getTime() > Date.now()) return
+    await q.query(`UPDATE ride_pay_requests SET status = 'expired', updated_at = now() WHERE id = $1`, [id])
+    const r = await rideRow(q, x.ride_id, true)
+    if (x.kind !== 'booking' || r.status !== 'awaiting_payer') return
+    await q.query(`UPDATE rides SET expires_at = now() + make_interval(mins => $2), updated_at = now() WHERE id = $1`, [r.id, s.offerMinutes])
+    const payerName = firstName((await getUsers(q, [x.payer_id])).get(x.payer_id)?.name ?? 'They')
+    out.notify({
+      userIds: [r.passenger_id], category: 'requests', title: 'Choose another way to pay',
+      body: `${payerName} didn’t answer in time for ${r.reference}. Open the ride to choose another way to pay; your trip is kept for ${s.offerMinutes} min.`, data: rideUrl(r.id),
+    })
+  }))
+  // Waiting for a payer, and no other way to pay was chosen in time: the booking ends (nothing was paid).
+  const noPayer = await ctx.db.query<{ id: string }>(`SELECT id FROM rides WHERE status = 'awaiting_payer' AND expires_at <= now() LIMIT 100`)
+  await each(ctx, noPayer, 'payer expiry', (id) => ctx.tx(async (q, out) => {
+    const r = await rideRow(q, id, true)
+    if (r.status !== 'awaiting_payer' || new Date(r.expires_at).getTime() > Date.now()) return
+    await q.query(`UPDATE rides SET status = 'expired', updated_at = now() WHERE id = $1`, [id])
+    await closePayRequests(q, out, r, `The ride ${r.reference} wasn’t booked. Nothing was taken from you.`)
+    out.notify({ userIds: [r.passenger_id], category: 'requests', title: 'Ride not booked', body: `Nobody agreed to pay for ${r.reference} in time. Nothing was paid. Book again when you’re ready.`, data: rideUrl(id) })
+  }))
   // Requests nobody took in time.
   const expired = await ctx.db.query<{ id: string }>(`SELECT id FROM rides WHERE status = 'requested' AND expires_at <= now() ORDER BY expires_at LIMIT 200`)
   await each(ctx, expired, 'expiry', (id) => ctx.tx(async (q, out) => {
@@ -1482,6 +1912,7 @@ async function runSweep(ctx: Ctx): Promise<void> {
     if (r.status !== 'requested' || new Date(r.expires_at).getTime() > Date.now()) return
     if (r.prepaid) await releaseFunds(ctx, q, out, 'ride_refund', r.passenger_id, Number(r.fare_cents), `Ride ${r.reference} · no driver accepted: fare back`)
     await q.query(`UPDATE rides SET status = 'expired', offered_driver_id = NULL, updated_at = now() WHERE id = $1`, [id])
+    await closePayRequests(q, out, r, `No driver took ride ${r.reference}. Nothing was taken from you.`)
     out.notify({
       userIds: [r.passenger_id], category: 'requests', title: 'No driver yet',
       body: `No driver took ${r.reference}. ${r.prepaid ? `${formatM(Number(r.fare_cents))} is back in your wallet` : 'Nothing was paid'}. Try again${r.pricing === 'offer' ? ', maybe with a higher fare' : ''}.`, data: rideUrl(id),
@@ -1632,14 +2063,18 @@ export async function driverFile(q: Queryable, userId: string, which: 'licence' 
 }
 
 export async function adminRides(q: Queryable, status: RideStatus | 'live' | null, page: number, pageSize: number): Promise<Page<AdminRide> & { counts: Record<string, number> }> {
-  const where = status === 'live' ? `status IN ('requested', 'accepted', 'arrived', 'in_trip')` : '($1::text IS NULL OR status = $1)'
+  const where = status === 'live' ? `status IN ('awaiting_payer', 'requested', 'accepted', 'arrived', 'in_trip')` : '($1::text IS NULL OR status = $1)'
   const params: unknown[] = status === 'live' ? [] : [status]
   const [{ n }] = await q.query<{ n: string | number }>(`SELECT count(*) AS n FROM rides WHERE ${where}`, params)
   const rows = await q.query<RideRow>(
     `SELECT * FROM rides WHERE ${where} ORDER BY created_at DESC LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
     [...params, pageSize, (page - 1) * pageSize],
   )
-  const users = await getUsers(q, rows.flatMap((r) => [r.passenger_id, r.driver_id]).filter((x): x is string => !!x))
+  const reqs = rows.length
+    ? await q.query<PayRequestRow>('SELECT DISTINCT ON (ride_id) * FROM ride_pay_requests WHERE ride_id = ANY($1) ORDER BY ride_id, created_at DESC', [rows.map((r) => r.id)])
+    : []
+  const reqBy = new Map(reqs.map((x) => [x.ride_id, x]))
+  const users = await getUsers(q, [...rows.flatMap((r) => [r.passenger_id, r.driver_id, r.payer_id]), ...reqs.map((x) => x.payer_id)].filter((x): x is string => !!x))
   const counts = await q.query<{ status: string; n: string | number }>('SELECT status, count(*) AS n FROM rides GROUP BY status')
   return {
     items: rows.map((r) => {
@@ -1651,6 +2086,14 @@ export async function adminRides(q: Queryable, status: RideStatus | 'live' | nul
         night: r.night, createdAt: iso(r.created_at),
       }
       if (r.driver_id) a.driverName = users.get(r.driver_id)?.name ?? ''
+      if (r.rider_name) a.riderName = r.rider_name
+      const x = reqBy.get(r.id)
+      const payerId = r.payer_id ?? x?.payer_id
+      if (payerId) {
+        a.payerName = users.get(payerId)?.name ?? ''
+        if (x) a.payerStatus = x.status
+        a.payerPaid = fromCents(Number(r.payer_paid_cents))
+      }
       if (r.scheduled_for) a.scheduledFor = iso(r.scheduled_for)
       if (r.completed_at) a.completedAt = iso(r.completed_at)
       if (r.cancelled_by) a.cancelledBy = r.cancelled_by
@@ -1670,6 +2113,7 @@ export async function adminCancelRide(ctx: Ctx, id: string, reason: string): Pro
     if (!ACTIVE.includes(r.status) && r.status !== 'scheduled') throw conflict(`This ride is ${r.status}`)
     if (r.prepaid) await releaseFunds(ctx, q, out, 'ride_refund', r.passenger_id, Number(r.fare_cents), `Ride ${r.reference} · cancelled by EcoCash: fare back`)
     await q.query(`UPDATE rides SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'admin', cancel_reason = $2, offered_driver_id = NULL, updated_at = now() WHERE id = $1`, [id, reason])
+    await closePayRequests(q, out, r, `EcoCash cancelled ride ${r.reference}. Nothing was taken from you.`)
     out.notify({ userIds: [r.passenger_id, ...(r.driver_id ? [r.driver_id] : [])], category: 'requests', title: 'Ride cancelled', body: `EcoCash cancelled ${r.reference}: ${reason}. Nothing was charged.`, data: rideUrl(id) })
   })
 }

@@ -47,6 +47,7 @@ export default function Orders() {
 }
 
 function OrderRow({ o, last }: { o: MarketOrder; last: boolean }) {
+  const m = useT().market
   const toDo = o.mine === 'seller' && o.status === 'paid'
   return (
     <Pressable accessibilityRole="button" onPress={() => router.push({ pathname: '/market/order/[id]', params: { id: o.id } })} style={({ pressed }) => [s.row, !last && s.border, pressed && { opacity: 0.6 }]}>
@@ -54,6 +55,9 @@ function OrderRow({ o, last }: { o: MarketOrder; last: boolean }) {
       <View style={{ flex: 1, gap: 2 }}>
         <Text style={s.title} numberOfLines={1}>{o.quantity > 1 ? `${o.quantity} × ` : ''}{o.product.title}</Text>
         <Text style={s.muted} numberOfLines={1}>{o.reference} · {o.mine === 'seller' ? o.buyer.name : (o.seller.businessName ?? o.seller.name)}</Text>
+        {o.fulfilment === 'delivery' && (o.dropoff || o.address) ? (
+          <Text style={s.muted} numberOfLines={1}>{m.deliverTo([o.dropoff?.name, o.address].filter(Boolean).join(' · '))}{o.distanceKm != null ? ` · ${o.distanceKm.toFixed(1)} km` : ''}</Text>
+        ) : null}
         <View style={{ flexDirection: 'row' }}><OrderStatus status={o.status} toDo={toDo} /></View>
       </View>
       <Text style={s.amount}>{fmt(o.total)}</Text>

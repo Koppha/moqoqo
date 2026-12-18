@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import type {
-  AdminRideAlert, AdminRideDriver, AdminRideDriverItem, RideBusyRule, RideDriverItemDef, RideDriverItemType, RideDriverStatus, RidePayMethod, RidePaymentStatus, RidePopularPlace, RideReportReason, RideSettings,
+  AdminRideAlert, AdminRideDriver, AdminRideDriverItem, RideBusyRule, RideDriverItemDef, RideDriverItemType, RideDriverStatus, RidePayMethod, RidePaymentStatus, RidePayRequestStatus, RidePopularPlace, RideReportReason, RideSettings,
   RideStatus, RideType, RideTypeSettings,
 } from '../../../shared/api'
 import { api, errorMessage } from '../api'
@@ -17,6 +17,7 @@ import { openDocument } from './EcoSure'
 // rule. Placeholders until ETL confirms; the BRS says 15% commission in §4 and 5% in §5–7. Every change is audited.
 
 const TRIP: Record<RideStatus, { label: string; chip: string }> = {
+  awaiting_payer: { label: 'Waiting for the payer', chip: 'chip-neutral' },
   scheduled: { label: 'Booked for later', chip: 'chip-neutral' },
   requested: { label: 'Finding a driver', chip: 'chip-neutral' },
   accepted: { label: 'Driver on the way', chip: 'chip-neutral' },
@@ -36,7 +37,10 @@ const REASON: Record<RideReportReason, string> = {
   unsafe_driving: 'Unsafe driving', harassment: 'Abuse or harassment', asked_for_cash: 'Asked for cash', overcharging: 'Asked for more money',
   no_show: 'Didn’t show up', lost_item: 'Lost item', other: 'Something else',
 }
-const PAY: Record<RidePayMethod, string> = { wallet_auto: 'Wallet (automatic)', wallet_pin: 'Wallet (PIN at end)', cash: 'Cash' }
+const PAY: Record<RidePayMethod, string> = { wallet_auto: 'Wallet (automatic)', wallet_pin: 'Wallet (PIN at end)', cash: 'Cash', payer: 'Someone else pays' }
+const PAYER: Record<RidePayRequestStatus, string> = {
+  asked: 'waiting for them', approved: 'approved', declined: 'said no', expired: 'didn’t answer', paid: 'paid', short: 'was short (passenger owes)', cancelled: 'cancelled',
+}
 const PAYMENT: Record<RidePaymentStatus, string> = {
   none: '', pending: 'Taking payment', paid: 'Paid', awaiting_pin: 'Waiting for PIN', cash: 'Paid in cash', debt: 'Passenger owes', refunded: 'Refunded',
 }
@@ -367,7 +371,11 @@ function TripsCard() {
                         <div className="muted small">{formatMaseru(r.scheduledFor ?? r.createdAt)}{r.scheduledFor ? ' (booked)' : ''}{r.night ? ' · night' : ''}</div>
                       </td>
                       <td>{r.pickup.name} → {r.drop.name}<div className="muted small">{r.distanceKm} km</div></td>
-                      <td>{r.passengerName}<div className="muted small">{r.driverName ?? '–'}</div></td>
+                      <td>
+                        {r.passengerName}{r.riderName ? <div className="muted small">For {r.riderName}</div> : null}
+                        <div className="muted small">{r.driverName ?? '–'}</div>
+                        {r.payerName ? <div className="small">Paid by {r.payerName}{r.payerStatus ? ` · ${PAYER[r.payerStatus]}` : ''}{r.payerPaid ? ` · ${formatMoney(r.payerPaid)}` : ''}</div> : null}
+                      </td>
                       <td className="num">{formatMoney(r.total)}{r.tip > 0 ? <div className="muted small">+ {formatMoney(r.tip)} tip</div> : null}{r.refunded > 0 ? <div className="muted small">− {formatMoney(r.refunded)} refunded</div> : null}</td>
                       <td className="num">{formatMoney(r.commission)}</td>
                       <td className="small">{PAY[r.payMethod]}{PAYMENT[r.paymentStatus] ? <div className={r.paymentStatus === 'debt' ? 'text-danger' : 'muted'}>{PAYMENT[r.paymentStatus]}</div> : null}</td>
@@ -376,7 +384,7 @@ function TripsCard() {
                         {r.cancelledBy ? <div className="muted small">By {r.cancelledBy}{r.cancelReason ? `: ${r.cancelReason}` : ''}</div> : null}
                         {r.driverStars ? <div className="small">Driver ★ {r.driverStars}</div> : null}
                         {r.passengerStars ? <div className="small">Passenger ★ {r.passengerStars}</div> : null}
-                        {['scheduled', 'requested', 'accepted', 'arrived', 'in_trip'].includes(r.status) && (
+                        {['awaiting_payer', 'scheduled', 'requested', 'accepted', 'arrived', 'in_trip'].includes(r.status) && (
                           <WriteButton size="sm" variant="danger" onClick={() => cancel(r.id, r.reference)}>Cancel</WriteButton>
                         )}
                         {r.status === 'completed' && r.paymentStatus !== 'debt' && r.total - r.refunded > 0 && (
@@ -586,7 +594,7 @@ function SettingsCard() {
   }, [loaded.data, v])
   if (!v) return <Card title="Settings"><p className="muted">{loaded.error ? errorMessage(loaded.error) : 'Loading…'}</p></Card>
   const num = (k: keyof RideSettings) => (e: { target: { value: string } }) => setV({ ...v, [k]: Number(e.target.value) })
-  const onOff = (k: 'enabled' | 'offerFareEnabled' | 'busyEnabled') => (e: { target: { value: string } }) => setV({ ...v, [k]: e.target.value === 'on' })
+  const onOff = (k: 'enabled' | 'offerFareEnabled' | 'busyEnabled' | 'payerEnabled') => (e: { target: { value: string } }) => setV({ ...v, [k]: e.target.value === 'on' })
   const setPlace = (i: number, p: RidePopularPlace) => setV({ ...v, places: v.places.map((x, j) => (j === i ? p : x)) })
   const setType = (i: number, t: RideTypeSettings) => setV({ ...v, types: v.types.map((x, j) => (j === i ? t : x)) })
   const setRule = (i: number, r: RideBusyRule) => setV({ ...v, busyRules: v.busyRules.map((x, j) => (j === i ? r : x)) })
@@ -698,6 +706,18 @@ function SettingsCard() {
           <Field label="“PIN at the end”: minutes to pay" hint="After that it’s owed.">{(p) => <input {...p} type="number" min={1} max={120} value={v.payAtEndMinutes} onChange={num('payAtEndMinutes')} />}</Field>
           <Field label="Most a driver may owe from cash (M)" hint="Rides and food deliveries; over it they can’t go online.">{(p) => <input {...p} type="number" min={0} value={v.driverDebtLimit} onChange={num('driverDebtLimit')} />}</Field>
           <Field label="Largest tip (M)">{(p) => <input {...p} type="number" min={0} value={v.tipMax} onChange={num('tipMax')} />}</Field>
+        </div>
+
+        <h3 className="panel-subtitle">Someone else pays</h3>
+        <p className="muted small">
+          The passenger names an EcoCash number; that person approves with their PIN before a driver is found, and is charged when the trip ends,
+          up to the upfront price × the cap factor. Above the cap comes from the passenger. If the payer is short at the end, the driver is still paid
+          and the passenger owes it. Placeholders until ETL confirms.
+        </p>
+        <div className="grid-2">
+          <Field label="Ask someone to pay">{sel(v.payerEnabled, onOff('payerEnabled'))}</Field>
+          <Field label="Minutes the payer has to approve">{(p) => <input {...p} type="number" min={1} max={60} value={v.payerMinutes} onChange={num('payerMinutes')} />}</Field>
+          <Field label="Cap (× the upfront price)" hint="1.3 = up to 30% over, for waiting and extras.">{(p) => <input {...p} type="number" min={1} max={3} step={0.05} value={v.payerCapFactor} onChange={num('payerCapFactor')} />}</Field>
         </div>
 
         <h3 className="panel-subtitle">Booking ahead and trip watch</h3>

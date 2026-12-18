@@ -3,7 +3,7 @@ import { z } from 'zod'
 import type { Ctx } from '../context'
 import { authAdmin, authUser, parse, zClientId, zId, zPin } from '../http'
 import {
-  addVoucherCodes, adminOrders, adminProducts, getMarketSettings, marketHome, marketSummary, myOrders, myShop, orderAction, orderFor, placeOrder,
+  addVoucherCodes, adminOrders, adminProducts, deliveryQuote, getMarketSettings, MAX_DELIVERY_KM, marketHome, marketSummary, myOrders, myShop, orderAction, orderFor, placeOrder,
   productDetail, resolveOrder, saveProduct, setMarketSettings, setProductPhoto, setProductStatus,
 } from '../services/marketplace'
 import { audit } from './admin'
@@ -19,9 +19,14 @@ const zProduct = z.object({
   pickup: z.boolean(),
   delivery: z.boolean(),
   deliveryFee: z.number().min(0).max(10_000),
+  deliveryPricing: z.enum(['fixed', 'distance']).optional(),
+  deliveryPerKm: z.number().min(0).max(1_000).optional(),
+  deliveryMaxKm: z.number().min(1).max(MAX_DELIVERY_KM).optional(),
+  shopAt: z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) }).nullable().optional(),
   pickupAddress: z.string().trim().max(200).optional(),
   active: z.boolean(),
 })
+const zPoint = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) })
 
 export async function marketRoutes(app: FastifyInstance, ctx: Ctx) {
   const auth = { preHandler: authUser(ctx) }
@@ -37,10 +42,13 @@ export async function marketRoutes(app: FastifyInstance, ctx: Ctx) {
     const body = parse(z.object({
       productId: zId, quantity: z.number().int(), fulfilment: z.enum(['pickup', 'delivery', 'instant']),
       address: z.string().trim().max(300).optional(), note: z.string().trim().max(300).optional(), pin: zPin, clientId: zClientId,
+      dropoff: zPoint.extend({ name: z.string().trim().max(120) }).optional(),
     }), req.body)
     reply.code(201)
     return placeOrder(ctx, req.user, body)
   })
+  app.post('/v1/market/delivery-quote', auth, async (req) =>
+    deliveryQuote(ctx.db, parse(z.object({ productId: zId, quantity: z.number().int().min(1).max(20), dropoff: zPoint }), req.body)))
   app.get('/v1/market/orders', auth, async (req) => myOrders(ctx.db, req.user))
   app.get('/v1/market/orders/:id', auth, async (req) => orderFor(ctx.db, req.user, parse(z.object({ id: zId }), req.params).id))
   app.post('/v1/market/orders/:id/:action', auth, async (req) => {

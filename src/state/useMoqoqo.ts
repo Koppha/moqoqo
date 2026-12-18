@@ -1,5 +1,6 @@
 import * as Haptics from 'expo-haptics'
 import { router } from 'expo-router'
+import { useCallback } from 'react'
 import type {
   BillKey, BillResult, ChatSummary, Message as ApiMessage, MoneyResult, PayRequestResult, PublicUser, SplitShare,
 } from '../../shared/api'
@@ -24,13 +25,17 @@ export function useMoqoqo() {
   const t = useT()
   const me = state.me
 
-  const toast = (text: string) => dispatch({ type: 'toast', text })
+  // toast and fail keep the same identity across renders: screens list them in effect dependencies
+  // (e.g. `useEffect(load, [id, fail])`), and a new function each render re-ran those effects on every render
+  // (reloading the screen and resetting choices such as the marketplace's Delivery option).
+  // (`t` only changes when the language does.)
+  const toast = useCallback((text: string) => dispatch({ type: 'toast', text }), [dispatch])
 
-  const fail = (e: unknown) => {
+  const fail = useCallback((e: unknown) => {
     Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error)
     const code = e instanceof ApiFailure ? e.code : 'UNKNOWN'
-    toast(t.errors[code])
-  }
+    dispatch({ type: 'toast', text: t.errors[code] })
+  }, [dispatch, t])
 
   /** Shared success handling for every call that moved money. */
   const settled = (res: MoneyResult) => {

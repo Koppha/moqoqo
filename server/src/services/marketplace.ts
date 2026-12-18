@@ -3,7 +3,8 @@
 // the buyer confirms, the seller takes the pickup code, or the auto-release date passes; otherwise it goes straight to
 // the seller. ETL keeps a commission per category. Disputes are decided in the portal (refund or release).
 import type {
-  MarketCategory, MarketFulfilment, MarketProductDetail, MarketOrder, MarketOrderBody, MarketOrderStatus, MarketProduct, MarketProductBody, MarketSettings, MarketShop, MarketSummary, Page,
+  MarketCategory, MarketDeliveryPricing, MarketDeliveryQuote, MarketFulfilment, MarketProductDetail, MarketOrder, MarketOrderBody, MarketOrderStatus, MarketProduct,
+  MarketProductBody, MarketSettings, MarketShop, MarketSummary, Page, RidePlace, RidePoint,
 } from '../../../shared/api'
 import type { Ctx } from '../context'
 import type { Queryable } from '../db/index'
@@ -15,6 +16,7 @@ import { openText, sealText } from '../lib/vault'
 import { uploadAsset } from './branding'
 import { getSetting, setSetting } from './maintenance'
 import { checkPin } from './pins'
+import { distanceKm } from './rides'
 import type { Outbox } from '../realtime/outbox'
 import { getUsers, toPublicUser, type UserRow } from './users'
 
@@ -29,7 +31,6 @@ export const DEFAULT_MARKET: MarketSettings = {
     { id: 'home', name: { en: 'Home', st: 'Lapeng' }, icon: 'home', commissionPercent: 5, escrow: true },
     { id: 'vouchers', name: { en: 'Vouchers & tickets', st: 'Livoucher le litekete' }, icon: 'ticket', commissionPercent: 3, escrow: false },
     { id: 'services', name: { en: 'Services & bookings', st: 'Litšebeletso le lipehelo' }, icon: 'construct', commissionPercent: 5, escrow: true },
-    { id: 'etl', name: { en: 'ETL shop', st: 'Lebenkele la ETL' }, icon: 'cellular', commissionPercent: 0, escrow: true },
   ],
   autoReleaseDays: 3,
   officialMerchantIds: [],
@@ -60,6 +61,8 @@ interface ProductRow {
   id: string; seller_id: string; category_id: string; kind: MarketProduct['kind']; title: string; description: string; price_cents: string
   stock: number | null; pickup: boolean; delivery: boolean; delivery_fee_cents: string; pickup_address: string | null; photo_id: string | null
   status: MarketProduct['status']; created_at: Date
+  delivery_pricing: MarketDeliveryPricing; delivery_base_cents: string; delivery_per_km_cents: string; delivery_max_km: string | null
+  shop_lat: number | null; shop_lng: number | null
 }
 
 async function toProducts(q: Queryable, rows: ProductRow[], s: MarketSettings): Promise<MarketProduct[]> {
@@ -78,9 +81,16 @@ async function toProducts(q: Queryable, rows: ProductRow[], s: MarketSettings): 
       id: r.id, seller: { ...toPublicUser(u), etlShop: s.officialMerchantIds.includes(u.id) }, categoryId: r.category_id, kind: r.kind,
       title: r.title, description: r.description, price: fromCents(Number(r.price_cents)),
       stock: r.kind === 'digital' ? (free.get(r.id) ?? 0) : r.stock,
-      pickup: r.kind !== 'digital' && r.pickup, delivery: r.kind !== 'digital' && r.delivery, deliveryFee: fromCents(Number(r.delivery_fee_cents)),
+      pickup: r.kind !== 'digital' && r.pickup, delivery: r.kind !== 'digital' && r.delivery,
+      deliveryFee: fromCents(Number(r.delivery_pricing === 'distance' ? r.delivery_base_cents : r.delivery_fee_cents)),
+      deliveryPricing: r.delivery_pricing ?? 'fixed',
       status: r.status, createdAt: iso(r.created_at),
     }
+    if (r.delivery_pricing === 'distance') {
+      p.deliveryPerKm = fromCents(Number(r.delivery_per_km_cents))
+      if (r.delivery_max_km != null) p.deliveryMaxKm = Number(r.delivery_max_km)
+    }
+    if (r.shop_lat != null && r.shop_lng != null) p.shopAt = { lat: r.shop_lat, lng: r.shop_lng }
     if (r.photo_id) p.photo = `/v1/assets/${r.photo_id}`
     if (r.pickup_address) p.pickupAddress = r.pickup_address
     return p
@@ -135,24 +145,38 @@ export async function saveProduct(q: Queryable, me: UserRow, id: string | null, 
   if (!digital && !b.pickup && !b.delivery) throw validation(b.kind === 'service' ? 'Say whether buyers come to you, you go to them, or both' : 'Say whether buyers collect, you deliver, or both')
   if (!digital && b.pickup && !b.pickupAddress?.trim()) throw validation('Add where buyers collect (or come for the service)')
   const priceCents = paymentCents(b.price, 'price')
-  const feeCents = b.delivery && !digital ? Math.round(Math.max(0, b.deliveryFee) * 100) : 0
+  const delivers = b.delivery && !digital
+  const feeCents = delivers ? Math.round(Math.max(0, b.deliveryFee) * 100) : 0
+  // Delivery by distance: base (deliveryFee) + per km from the shop's pin, up to max km. Needs the shop's pin.
+  const pricing: MarketDeliveryPricing = delivers && b.deliveryPricing === 'distance' ? 'distance' : 'fixed'
+  const shop = b.shopAt ?? null
+  if (pricing === 'distance') {
+    if (!shop) throw validation('Set where your shop is, so the delivery fee can be worked out from the distance')
+    if (!(b.deliveryPerKm != null && b.deliveryPerKm >= 0)) throw validation('Add the price per km')
+    if (!(b.deliveryMaxKm != null && b.deliveryMaxKm >= 1 && b.deliveryMaxKm <= MAX_DELIVERY_KM)) throw validation(`Add how far you deliver (1 to ${MAX_DELIVERY_KM} km)`)
+  }
+  const perKmCents = pricing === 'distance' ? Math.round(b.deliveryPerKm! * 100) : 0
+  const maxKm = pricing === 'distance' ? Math.round(b.deliveryMaxKm! * 10) / 10 : null
   const values = [
-    b.categoryId, b.kind, b.title.trim(), b.description.trim(), priceCents, digital ? null : b.stock, !digital && b.pickup, !digital && b.delivery, feeCents,
+    b.categoryId, b.kind, b.title.trim(), b.description.trim(), priceCents, digital ? null : b.stock, !digital && b.pickup, delivers, pricing === 'fixed' ? feeCents : 0,
     b.pickupAddress?.trim() || null, b.active ? 'active' : 'hidden',
+    pricing, pricing === 'distance' ? feeCents : 0, perKmCents, maxKm, shop?.lat ?? null, shop?.lng ?? null,
   ]
   if (id) {
     const [own] = await q.query<{ seller_id: string; status: string }>('SELECT seller_id, status FROM market_products WHERE id = $1', [id])
     if (!own || own.seller_id !== me.id || own.status === 'removed') throw notFound('Item not found')
     await q.query(
       `UPDATE market_products SET category_id = $2, kind = $3, title = $4, description = $5, price_cents = $6, stock = $7, pickup = $8, delivery = $9,
-         delivery_fee_cents = $10, pickup_address = $11, status = $12, updated_at = now() WHERE id = $1`,
+         delivery_fee_cents = $10, pickup_address = $11, status = $12, delivery_pricing = $13, delivery_base_cents = $14, delivery_per_km_cents = $15,
+         delivery_max_km = $16, shop_lat = $17, shop_lng = $18, updated_at = now() WHERE id = $1`,
       [id, ...values],
     )
   } else {
     id = newId()
     await q.query(
-      `INSERT INTO market_products (id, seller_id, category_id, kind, title, description, price_cents, stock, pickup, delivery, delivery_fee_cents, pickup_address, status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+      `INSERT INTO market_products (id, seller_id, category_id, kind, title, description, price_cents, stock, pickup, delivery, delivery_fee_cents, pickup_address, status,
+         delivery_pricing, delivery_base_cents, delivery_per_km_cents, delivery_max_km, shop_lat, shop_lng)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
       [id, me.id, ...values],
     )
   }
@@ -181,6 +205,41 @@ export async function addVoucherCodes(q: Queryable, me: UserRow, id: string, cod
   return productById(q, id, me.id)
 }
 
+// ---------- delivery fee ----------
+
+/** Furthest a seller can choose to deliver with distance pricing. */
+export const MAX_DELIVERY_KM = 100
+
+interface DeliveryPrice { pricing: MarketDeliveryPricing; feeCents: number; km: number | null; inRange: boolean; maxKm?: number }
+
+/**
+ * The delivery fee to a drop-off, always worked out here from the product (a client's fee is never used).
+ * Distance is the straight line (haversine) from the shop's pin, rounded to 0.1 km: roads are longer, so sellers
+ * set their per-km price with that in mind. Fixed pricing: the flat fee wherever it goes (distance only for info).
+ */
+function deliveryPrice(p: ProductRow, drop: RidePoint | null | undefined): DeliveryPrice {
+  const shop = p.shop_lat != null && p.shop_lng != null ? { lat: p.shop_lat, lng: p.shop_lng } : null
+  const km = shop && drop ? Math.round(distanceKm(shop, drop) * 10) / 10 : null
+  if (p.delivery_pricing !== 'distance') return { pricing: 'fixed', feeCents: Number(p.delivery_fee_cents), km, inRange: true }
+  const maxKm = p.delivery_max_km != null ? Number(p.delivery_max_km) : MAX_DELIVERY_KM
+  if (km == null) return { pricing: 'distance', feeCents: Number(p.delivery_base_cents), km: null, inRange: false, maxKm }
+  const feeCents = Number(p.delivery_base_cents) + Math.round(Number(p.delivery_per_km_cents) * km)
+  return { pricing: 'distance', feeCents, km, inRange: km <= maxKm, maxKm }
+}
+
+/** POST /v1/market/delivery-quote: what delivery to this drop-off costs, before the buyer pays. */
+export async function deliveryQuote(q: Queryable, b: { productId: string; quantity: number; dropoff: RidePoint }): Promise<MarketDeliveryQuote> {
+  const [p] = await q.query<ProductRow>(`SELECT * FROM market_products WHERE id = $1 AND status = 'active'`, [b.productId])
+  if (!p) throw notFound('This item isn’t for sale any more')
+  if (!p.delivery || p.kind === 'digital') throw validation('This item isn’t delivered')
+  const d = deliveryPrice(p, b.dropoff)
+  const qty = Math.min(20, Math.max(1, Math.trunc(b.quantity)))
+  const quote: MarketDeliveryQuote = { pricing: d.pricing, fee: fromCents(d.feeCents), total: fromCents(Number(p.price_cents) * qty + d.feeCents), inRange: d.inRange }
+  if (d.km != null) quote.distanceKm = d.km
+  if (d.maxKm != null) quote.maxKm = d.maxKm
+  return quote
+}
+
 // ---------- orders ----------
 
 interface OrderRow {
@@ -188,6 +247,7 @@ interface OrderRow {
   quantity: number; unit_price_cents: string; delivery_fee_cents: string; total_cents: string; commission_cents: string; fulfilment: MarketFulfilment
   address: string | null; note: string | null; escrow: boolean; status: MarketOrderStatus; pickup_code: string | null; code_attempts: number
   release_at: Date | null; dispute_reason: string | null; resolution: string | null; created_at: Date; updated_at: Date
+  drop_lat: number | null; drop_lng: number | null; drop_name: string | null; distance_km: string | null
 }
 
 async function toOrders(q: Queryable, rows: OrderRow[], viewerId: string | null): Promise<MarketOrder[]> {
@@ -216,6 +276,8 @@ async function toOrders(q: Queryable, rows: OrderRow[], viewerId: string | null)
       fulfilment: r.fulfilment, status: r.status, escrow: r.escrow, createdAt: iso(r.created_at), updatedAt: iso(r.updated_at),
     }
     if (r.address) o.address = r.address
+    if (r.drop_lat != null && r.drop_lng != null) o.dropoff = { lat: r.drop_lat, lng: r.drop_lng, name: r.drop_name ?? '' }
+    if (r.distance_km != null) o.distanceKm = Number(r.distance_km)
     if (r.note) o.note = r.note
     if (r.release_at && r.status === 'sent') o.releaseAt = iso(r.release_at)
     if (r.dispute_reason) o.disputeReason = r.dispute_reason
@@ -261,7 +323,9 @@ export async function placeOrder(ctx: Ctx, me: UserRow, b: MarketOrderBody): Pro
   const digital = product.kind === 'digital'
   const fulfilment: MarketFulfilment = digital ? 'instant' : b.fulfilment
   if (!digital && !((fulfilment === 'pickup' && product.pickup) || (fulfilment === 'delivery' && product.delivery))) throw validation('Choose how you get it')
-  if (fulfilment === 'delivery' && !b.address?.trim()) throw validation('Add where to deliver')
+  const drop: RidePlace | null = fulfilment === 'delivery' && b.dropoff ? b.dropoff : null
+  if (fulfilment === 'delivery' && !b.address?.trim() && !drop) throw validation('Add where to deliver')
+  if (fulfilment === 'delivery' && product.deliveryPricing === 'distance' && !drop) throw validation('Choose where to deliver on the map, so the delivery fee can be worked out')
   await checkPin(ctx.db, me, b.pin)
 
   const escrow = digital ? false : cat.escrow
@@ -275,7 +339,10 @@ export async function placeOrder(ctx: Ctx, me: UserRow, b: MarketOrderBody): Pro
     } else if (p.stock != null && p.stock < b.quantity) throw conflict(p.stock ? `Only ${p.stock} left` : 'Sold out')
 
     const unit = Number(p.price_cents)
-    const fee = fulfilment === 'delivery' ? Number(p.delivery_fee_cents) : 0
+    // Worked out here from the drop-off (under the product lock), never taken from the app.
+    const dp = fulfilment === 'delivery' ? deliveryPrice(p, drop) : null
+    if (dp && !dp.inRange) throw validation(`Too far for this seller: they deliver up to ${dp.maxKm} km${dp.km != null ? ` (this is ${dp.km} km)` : ''}`)
+    const fee = dp ? dp.feeCents : 0
     const total = unit * b.quantity + fee
     const commission = Math.round((total * cat.commissionPercent) / 100)
     const orderId = newId()
@@ -283,10 +350,11 @@ export async function placeOrder(ctx: Ctx, me: UserRow, b: MarketOrderBody): Pro
     const status: MarketOrderStatus = digital ? 'completed' : 'paid'
     await q.query(
       `INSERT INTO market_orders (id, reference, client_id, buyer_id, seller_id, product_id, product_title, product_kind, quantity, unit_price_cents, delivery_fee_cents,
-         total_cents, commission_cents, fulfilment, address, note, escrow, status, pickup_code, completed_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+         total_cents, commission_cents, fulfilment, address, note, escrow, status, pickup_code, completed_at, drop_lat, drop_lng, drop_name, distance_km)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)`,
       [orderId, reference, b.clientId, me.id, p.seller_id, p.id, p.title, p.kind, b.quantity, unit, fee, total, commission, fulfilment,
-        fulfilment === 'delivery' ? b.address!.trim() : null, b.note?.trim() || null, escrow, status, fulfilment === 'pickup' ? randomDigits(6) : null, digital ? new Date() : null],
+        fulfilment === 'delivery' ? b.address?.trim() || null : null, b.note?.trim() || null, escrow, status, fulfilment === 'pickup' ? randomDigits(6) : null, digital ? new Date() : null,
+        drop?.lat ?? null, drop?.lng ?? null, drop ? drop.name.trim().slice(0, 120) || null : null, dp?.km ?? null],
     )
     const label = `${product.seller.businessName ?? product.seller.name} · ${p.title} (${reference})`
     const paid = await ctx.ledger.transfer(q, { kind: 'market', fromUserId: me.id, toUserId: escrow ? null : p.seller_id, amountCents: total, label })
@@ -301,7 +369,7 @@ export async function placeOrder(ctx: Ctx, me: UserRow, b: MarketOrderBody): Pro
 
     out.notify({
       userIds: [p.seller_id], category: 'money', title: digital ? 'Voucher sold' : 'New marketplace order',
-      body: `${me.name} bought ${b.quantity} × ${p.title} for ${formatM(total)} (${reference}).${digital ? '' : fulfilment === 'pickup' ? ' They will collect.' : ' Deliver it, then mark it sent.'}`,
+      body: `${me.name} bought ${b.quantity} × ${p.title} for ${formatM(total)} (${reference}).${digital ? '' : fulfilment === 'pickup' ? ' They will collect.' : ` Deliver it${drop ? ` to ${drop.name.trim() || 'their pin'}${dp?.km != null ? ` (${dp.km} km)` : ''}` : ''}, then mark it sent.`}`,
       data: orderUrl(orderId),
     })
     return orderId

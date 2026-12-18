@@ -13,16 +13,18 @@ const zPoint = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(
 const zPlace = zPoint.extend({ name: z.string().trim().max(120) })
 const zIdParam = z.object({ id: zId })
 const zCart = z.array(z.object({ itemId: zId, qty: z.number().int().min(1).max(50), extras: z.array(z.string().max(64)).max(20).optional() })).min(1).max(60)
+// A picture: an https link, or one of the server's own uploads (/v1/assets/<id>, e.g. the demo KFC photos).
+const zPhoto = z.union([z.string().trim().url().max(500), z.string().trim().regex(/^\/v1\/assets\/[A-Za-z0-9_-]{1,64}$/)]).nullable().optional()
 const zHhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/)
 const zRestaurant = z.object({
   name: z.string().trim().min(2).max(80), cuisine: z.string().trim().min(2).max(40), description: z.string().trim().max(400),
-  photo: z.string().trim().url().max(500).nullable().optional(), address: z.string().trim().max(200), lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180),
+  photo: zPhoto, address: z.string().trim().max(200), lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180),
   openTime: zHhmm, closeTime: zHhmm, prepMinutes: z.number().int().min(1).max(180), radiusKm: z.number().min(0.5).max(50), minOrder: z.number().min(0).max(10_000),
   isOpen: z.boolean(),
 })
 const zItem = z.object({
   categoryId: zId.nullable(), name: z.string().trim().min(2).max(80), description: z.string().trim().max(300), price: z.number().positive().max(10_000),
-  photo: z.string().trim().url().max(500).nullable().optional(), available: z.boolean(),
+  photo: zPhoto, available: z.boolean(),
   extras: z.array(z.object({ name: z.string().trim().min(1).max(60), price: z.number().min(0).max(5_000) })).max(20),
 })
 /** ?lat=&lng= as an optional point. */

@@ -2,9 +2,11 @@ import { router, useFocusEffect } from 'expo-router'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import type {
-  Ride, RideHome, RidePayMethod, RidePlace, RidePlaceSearch, RidePlaceSuggestion, RidePoint, RidePricing, RideQuote, RideType,
+import {
+  toMsisdn, type Ride, type RideHome, type RidePayMethod, type RidePlace, type RidePlaceSearch, type RidePlaceSuggestion, type RidePoint, type RidePricing,
+  type RideQuote, type RideType,
 } from '../../../shared/api'
+import { ContactPickButton } from '../../components/ContactPickButton'
 import { RideMap, type RidePin } from '../../components/RideMap'
 import { Sheet } from '../../components/Sheet'
 import { Button, Icon, type IconName, Screen } from '../../components/ui'
@@ -24,8 +26,8 @@ type Target = { kind: 'pickup' } | { kind: 'drop' } | { kind: 'stop'; index: num
 const SOURCE_ICON: Record<RidePlaceSuggestion['source'], IconName> = {
   saved: 'star', recent: 'time-outline', popular: 'flame-outline', map: 'storefront-outline', search: 'map-outline',
 }
-const PAY_ICON: Record<RidePayMethod, IconName> = { wallet_auto: 'wallet-outline', wallet_pin: 'keypad-outline', cash: 'cash-outline' }
-const PAY_METHODS: RidePayMethod[] = ['wallet_auto', 'wallet_pin', 'cash']
+const PAY_ICON: Record<RidePayMethod, IconName> = { wallet_auto: 'wallet-outline', wallet_pin: 'keypad-outline', cash: 'cash-outline', payer: 'people-outline' }
+const PAY_METHODS: RidePayMethod[] = ['wallet_auto', 'wallet_pin', 'cash', 'payer']
 
 /**
  * Rides (passenger), like the big ride apps but in EcoCash colours: a full-screen map with a "Where to?" sheet. Type
@@ -60,6 +62,8 @@ export default function Rides() {
   const [when, setWhen] = useState<RideWhen>('now')
   const [forSomeone, setForSomeone] = useState(false)
   const [riderName, setRiderName] = useState('')
+  const [riderPhone, setRiderPhone] = useState('')
+  const [payerPhone, setPayerPhone] = useState('')
   const [contactOpen, setContactOpen] = useState(false)
   const [contact, setContact] = useState({ name: '', msisdn: '' })
   const [busy, setBusy] = useState(false)
@@ -127,7 +131,12 @@ export default function Rides() {
   const min = quote?.minFare ?? home.minFare
   const fare = pricing === 'offer' ? Math.round(Number(offer) * 100) / 100 : option?.price ?? 0
   const owes = home.debts.reduce((a, d) => a + d.amount, 0)
-  const ok = !!from && !!drop && !!option && fare > 0 && (pricing === 'fixed' || fare >= min) && !owes && home.enabled && (!forSomeone || riderName.trim().length >= 2)
+  // Lesotho numbers only (the same rule as the server): the rider's for the SMS, the payer's EcoCash wallet.
+  const riderMsisdn = toMsisdn(riderPhone)
+  const payerMsisdn = toMsisdn(payerPhone)
+  const methods = PAY_METHODS.filter((m) => m !== 'payer' || home.payerEnabled)
+  const ok = !!from && !!drop && !!option && fare > 0 && (pricing === 'fixed' || fare >= min) && !owes && home.enabled
+    && (!forSomeone || (riderName.trim().length >= 2 && !!riderMsisdn)) && (payMethod !== 'payer' || !!payerMsisdn)
 
   // ---------- moving between steps ----------
   const openSearch = (to: Target, text = '') => {
@@ -193,11 +202,12 @@ export default function Rides() {
       const ride = await api<Ride>('/v1/rides', {
         body: {
           pickup: from, drop, stops, rideType: option.id, pricing, fare: pricing === 'offer' ? fare : undefined, payMethod, pin,
-          riderName: forSomeone ? riderName.trim() : undefined, scheduledFor: whenToIso(when), clientId: clientId.current,
+          riderName: forSomeone ? riderName.trim() : undefined, riderMsisdn: forSomeone ? riderMsisdn ?? undefined : undefined,
+          payerMsisdn: payMethod === 'payer' ? payerMsisdn ?? undefined : undefined, scheduledFor: whenToIso(when), clientId: clientId.current,
         },
       })
       clientId.current = newClientId()
-      setDrop(null); setStops([]); setQuote(null); setOffer(''); setMode('home'); setWhen('now'); setForSomeone(false); setRiderName('')
+      setDrop(null); setStops([]); setQuote(null); setOffer(''); setMode('home'); setWhen('now'); setForSomeone(false); setRiderName(''); setRiderPhone('')
       router.push({ pathname: '/rides/[id]', params: { id: ride.id } })
     } catch (e) {
       fail(e)
@@ -295,6 +305,17 @@ export default function Rides() {
     <View style={{ gap: 12 }}>
       {!home.enabled ? <Text style={s.empty}>{r.off}</Text> : null}
       {debtBanner}
+      {/* Someone asked me to pay for their ride. */}
+      {home.payRequests.filter((x) => x.canDecide).map((x) => (
+        <Pressable key={x.token} accessibilityRole="button" onPress={() => router.push({ pathname: '/rides/pay/[token]', params: { token: x.token } })} style={s.askCard}>
+          <Icon name="people" size={20} color={RIDES} />
+          <View style={{ flex: 1 }}>
+            <Text style={s.placeTitle} numberOfLines={1}>{r.payAsked(x.askedBy.split(' ')[0])}</Text>
+            <Text style={s.small} numberOfLines={1}>{x.pickup.name} → {x.drop.name} · {fmt(x.kind === 'booking' ? x.estimate : x.cap)}</Text>
+          </View>
+          <Icon name="chevron-forward" size={18} color={RIDES} />
+        </Pressable>
+      ))}
       {current ? rideCard(current) : null}
       {home.upcoming.map(rideCard)}
       <Pressable accessibilityRole="search" onPress={() => openSearch({ kind: 'drop' })} style={s.whereTo}>
@@ -400,7 +421,7 @@ export default function Rides() {
 
       <Text style={s.section}>{r.payWith}</Text>
       <View style={s.chips}>
-        {PAY_METHODS.map((m) => (
+        {methods.map((m) => (
           <Pressable key={m} accessibilityRole="radio" accessibilityState={{ selected: payMethod === m }} onPress={() => setPayMethod(m)} style={[s.chip, payMethod === m && s.chipOn]}>
             <Icon name={PAY_ICON[m]} size={15} color={payMethod === m ? '#fff' : RIDES} />
             <Text style={[s.chipText, payMethod === m && { color: '#fff' }]}>{r.pay[m]}</Text>
@@ -408,6 +429,19 @@ export default function Rides() {
         ))}
       </View>
       <Text style={s.note}>{payMethod === 'wallet_pin' ? r.payHint.wallet_pin(home.payAtEndMinutes) : r.payHint[payMethod]}</Text>
+      {payMethod === 'payer' ? (
+        <View style={{ gap: 6 }}>
+          <PhoneField value={payerPhone} onChange={setPayerPhone} label={r.payerNumber} />
+          {payerPhone.trim() && !payerMsisdn ? <Text style={[s.small, { color: colors.danger }]}>{r.payerBadNumber}</Text> : null}
+          {/* The rules, plainly: the cap, and who owes it if the payer is short at the end (the passenger). */}
+          <View style={s.rules}>
+            <Icon name="information-circle-outline" size={18} color={RIDES} />
+            <Text style={[s.note, { flex: 1, color: colors.text }]}>
+              {r.payerRules(home.payerMinutes, fmt(Math.round((fare + (quote?.stopsFee ?? 0)) * home.payerCapFactor * 100) / 100))}
+            </Text>
+          </View>
+        </View>
+      ) : null}
 
       <Text style={s.section}>{r.when}</Text>
       <View style={s.chips}>
@@ -426,7 +460,10 @@ export default function Rides() {
       {forSomeone ? (
         <>
           <TextInput style={s.input} value={riderName} onChangeText={setRiderName} placeholder={r.riderName} placeholderTextColor={colors.muted} accessibilityLabel={r.riderName} maxLength={60} />
-          <Text style={s.note}>{r.riderHint}</Text>
+          <PhoneField value={riderPhone} onChange={setRiderPhone} label={r.riderPhone}
+            onPick={(n, name) => { setRiderPhone(n); if (!riderName.trim() && name) setRiderName(name) }} />
+          {riderPhone.trim() && !riderMsisdn ? <Text style={[s.small, { color: colors.danger }]}>{r.riderBadNumber}</Text> : null}
+          <Text style={s.note}>{r.riderPhoneHint}</Text>
         </>
       ) : null}
 
@@ -482,6 +519,18 @@ function PlaceRow({ icon, title, subtitle, onPress, accent }: { icon: IconName; 
         {subtitle ? <Text style={s.small} numberOfLines={1}>{subtitle}</Text> : null}
       </View>
     </Pressable>
+  )
+}
+
+/** A Lesotho phone number field with the phone's contact picker. */
+function PhoneField({ value, onChange, label, onPick }: { value: string; onChange: (v: string) => void; label: string; onPick?: (number: string, name: string) => void }) {
+  return (
+    <View style={s.phoneRow}>
+      <Text style={s.prefix}>+266</Text>
+      <TextInput style={s.phoneInput} value={value} onChangeText={(v) => onChange(v.replace(/[^\d+ ]/g, ''))} placeholder={label} placeholderTextColor={colors.muted}
+        accessibilityLabel={label} keyboardType="phone-pad" maxLength={20} />
+      <ContactPickButton onPick={onPick ?? ((n) => onChange(n))} />
+    </View>
   )
 }
 
@@ -554,4 +603,9 @@ const s = StyleSheet.create({
   offer: { flex: 1, fontSize: 26, fontWeight: '800', color: colors.text, paddingVertical: 10 },
   pill: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: radius.pill, backgroundColor: colors.primarySoft },
   pillText: { color: colors.primary, fontWeight: '700', fontSize: 12.5 },
+  phoneRow: { flexDirection: 'row', alignItems: 'center', gap: 8, borderWidth: 1.5, borderColor: colors.border, borderRadius: radius.md, paddingHorizontal: 12, backgroundColor: colors.surface },
+  prefix: { fontSize: 15, fontWeight: '700', color: colors.muted },
+  phoneInput: { flex: 1, fontSize: 15, color: colors.text, paddingVertical: 12 },
+  rules: { flexDirection: 'row', gap: 8, backgroundColor: '#F4EEFC', borderRadius: radius.md, padding: 10 },
+  askCard: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: '#F4EEFC', borderRadius: radius.md, padding: 12, borderWidth: 1, borderColor: RIDES },
 })

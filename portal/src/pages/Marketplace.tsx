@@ -271,8 +271,8 @@ function SettingsCard() {
         ))}
         <Button size="sm" onClick={() => setV({ ...v, categories: [...v.categories, { id: `cat-${v.categories.length + 1}`, name: { en: 'New category', st: '' }, icon: 'pricetag', commissionPercent: 5, escrow: true }] })}>Add category</Button>
 
-        <h3 className="panel-subtitle">Official ETL shops</h3>
-        <p className="muted small">Shown first in the app with an “ETL shop” badge.</p>
+        <h3 className="panel-subtitle">Official Econet shops</h3>
+        <p className="muted small">Shown first in the app with an “Econet shop” badge.</p>
         <ul>
           {v.officialMerchantIds.map((id) => (
             <li key={id}>{names[id] ?? id} <Button size="sm" variant="danger" onClick={() => setV({ ...v, officialMerchantIds: v.officialMerchantIds.filter((x) => x !== id) })}>Remove</Button></li>
@@ -285,7 +285,7 @@ function SettingsCard() {
         {found.map((u) => (
           <div key={u.id}>
             {u.businessName ?? u.name} · {formatMsisdn(u.msisdn)}{' '}
-            {!v.officialMerchantIds.includes(u.id) && <Button size="sm" onClick={() => setV({ ...v, officialMerchantIds: [...v.officialMerchantIds, u.id] })}>Add as ETL shop</Button>}
+            {!v.officialMerchantIds.includes(u.id) && <Button size="sm" onClick={() => setV({ ...v, officialMerchantIds: [...v.officialMerchantIds, u.id] })}>Add as Econet shop</Button>}
           </div>
         ))}
         <div className="dialog-foot">

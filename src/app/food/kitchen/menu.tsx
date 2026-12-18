@@ -127,10 +127,10 @@ export default function KitchenMenu() {
       ) : null}
 
       <SectionTitle title={f.sections} />
-      <View style={s.addRow}>
+      <View style={[s.addRow, { alignItems: 'stretch' }]}>
         <TextInput value={section} onChangeText={setSection} placeholder={f.sectionName} placeholderTextColor={colors.muted} style={[s.input, { flex: 1 }]} maxLength={60}
           accessibilityLabel={f.sectionName} />
-        <Button label={f.addSection} onPress={addSection} disabled={busy || section.trim().length < 2} style={{ marginTop: 0, backgroundColor: FOOD }} />
+        <Button label={f.addSection} onPress={addSection} disabled={busy || section.trim().length < 2} inline style={{ backgroundColor: FOOD }} />
       </View>
 
       {groups.map((g) => (

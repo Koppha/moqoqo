@@ -3865,6 +3865,7 @@ export type MarketProductKind = 'physical' | 'digital' | 'service'
 /** pickup: collect (or, for services, visit) at the seller with a code; delivery: the seller delivers (or comes to you); instant: vouchers. */
 export type MarketFulfilment = 'pickup' | 'delivery' | 'instant'
 export type MarketOrderStatus = 'paid' | 'ready' | 'sent' | 'completed' | 'cancelled' | 'disputed'
+export type MarketDeliveryPricing = 'fixed' | 'distance'
 export interface MarketCategory {
   id: string
   name: LocalizedText
@@ -3901,7 +3902,14 @@ export interface MarketProduct {
   stock: number | null
   pickup: boolean
   delivery: boolean
+  /** Fixed pricing: the delivery fee. Distance pricing: the base fee (see deliveryPerKm). */
   deliveryFee: number
+  /** fixed: one fee wherever it goes. distance: base + per km from the shop's pin to the drop-off, up to deliveryMaxKm. */
+  deliveryPricing: MarketDeliveryPricing
+  deliveryPerKm?: number
+  deliveryMaxKm?: number
+  /** Where the shop is (needed for distance pricing; shown to buyers collecting). */
+  shopAt?: RidePoint
   pickupAddress?: string
   status: 'active' | 'hidden' | 'removed'
   createdAt: string
@@ -3925,12 +3933,28 @@ export interface MarketOrderBody {
   productId: string
   quantity: number
   fulfilment: MarketFulfilment
-  /** Delivery: where to. */
+  /** Delivery: directions and house details (optional when a drop-off pin is given). */
   address?: string
+  /** Delivery: the drop-off pin. Required for distance pricing; the fee is always worked out on the server. */
+  dropoff?: RidePlace
   /** For the seller: size, colour, preferred date for a service… */
   note?: string
   pin: string
   clientId: string
+}
+/** POST /v1/market/delivery-quote → MarketDeliveryQuote: the delivery fee to a drop-off, before paying. */
+export interface MarketDeliveryQuoteBody { productId: string; quantity: number; dropoff: RidePoint }
+export interface MarketDeliveryQuote {
+  pricing: MarketDeliveryPricing
+  /** Maloti. */
+  fee: number
+  /** Item total + fee. */
+  total: number
+  /** Straight-line km from the shop (absent when the shop has no pin). */
+  distanceKm?: number
+  /** False: too far for this seller (distance pricing). */
+  inRange: boolean
+  maxKm?: number
 }
 export interface MarketOrder {
   id: string
@@ -3947,6 +3971,9 @@ export interface MarketOrder {
   payout: number
   fulfilment: MarketFulfilment
   address?: string
+  /** Delivery: the drop-off pin and the straight-line km the fee used. */
+  dropoff?: RidePlace
+  distanceKm?: number
   note?: string
   status: MarketOrderStatus
   /** Money held until the buyer confirms. */
@@ -3976,7 +4003,14 @@ export interface MarketProductBody {
   stock: number | null
   pickup: boolean
   delivery: boolean
+  /** Fixed: the fee. Distance: the base fee. */
   deliveryFee: number
+  /** Default fixed. */
+  deliveryPricing?: MarketDeliveryPricing
+  deliveryPerKm?: number
+  deliveryMaxKm?: number
+  /** The shop's pin (required for distance pricing). */
+  shopAt?: RidePoint | null
   pickupAddress?: string
   active: boolean
 }
@@ -4039,14 +4073,18 @@ export interface BundleNodeBody {
 // at booking as consent), EcoCash wallet with the PIN at the end, or cash to the driver. Short of money at the end: the
 // driver is paid anyway and the passenger owes it (no new rides until paid). Safety: share-trip link, SOS, alerts.
 
-export type RideStatus = 'scheduled' | 'requested' | 'accepted' | 'arrived' | 'in_trip' | 'completed' | 'cancelled' | 'expired'
+/** awaiting_payer: "someone else pays", waiting for the payer to approve (no matching until then). */
+export type RideStatus = 'awaiting_payer' | 'scheduled' | 'requested' | 'accepted' | 'arrived' | 'in_trip' | 'completed' | 'cancelled' | 'expired'
 export type RideDriverStatus = 'pending' | 'approved' | 'rejected' | 'suspended'
 export const RIDE_TYPES = ['express', 'comfort', 'xl', 'women'] as const
 export type RideType = (typeof RIDE_TYPES)[number]
 /** fixed: EcoCash's upfront price, auto-matched. offer: the passenger's own fare, sent to every nearby driver. */
 export type RidePricing = 'fixed' | 'offer'
-export const RIDE_PAY_METHODS = ['wallet_auto', 'wallet_pin', 'cash'] as const
-/** wallet_auto: taken when the trip ends (PIN at booking). wallet_pin: PIN on the phone at the end. cash: to the driver. */
+export const RIDE_PAY_METHODS = ['wallet_auto', 'wallet_pin', 'cash', 'payer'] as const
+/**
+ * wallet_auto: taken when the trip ends (PIN at booking). wallet_pin: PIN on the phone at the end. cash: to the driver.
+ * payer: someone else pays (they approve with their PIN first; charged at the end up to a cap). Drivers never see who.
+ */
 export type RidePayMethod = (typeof RIDE_PAY_METHODS)[number]
 /** none: not finished. pending: being taken. awaiting_pin: waiting for the passenger's PIN. debt: driver paid, passenger owes. */
 export type RidePaymentStatus = 'none' | 'pending' | 'paid' | 'awaiting_pin' | 'cash' | 'debt' | 'refunded'
@@ -4129,6 +4167,10 @@ export interface RideSettings {
   newItemGraceDays: number
   /** Remind drivers this many days before a document expires. */
   expiryReminderDays: number
+  /** "Ask someone to pay": on/off, minutes the payer has to approve, and the cap (upfront price × this factor). */
+  payerEnabled: boolean
+  payerMinutes: number
+  payerCapFactor: number
 }
 
 export type RideDriverItemType = 'photo' | 'document' | 'text' | 'number' | 'date' | 'select'
@@ -4219,8 +4261,14 @@ export interface Ride {
   pickup: RidePlace
   drop: RidePlace
   stops: RidePlace[]
-  /** Booked for someone else: their name (the booker passes on the code). */
+  /** Booked for someone else: their name. The driver sees only this, never their number. */
   riderName?: string
+  /** The rider's number (booker's view only): they get the driver, car, plate, ETA and ride code by SMS. */
+  riderMsisdn?: string
+  /** "Someone else pays": the latest request (booker's view only). */
+  payRequest?: RidePayRequestInfo
+  /** Who paid and how much, when someone else paid (booker's view only). */
+  paidBy?: { name: string; amount: number }
   scheduledFor?: string
   distanceKm: number
   durationMin?: number
@@ -4260,6 +4308,52 @@ export interface Ride {
   cancelCostNow?: number
 }
 
+export type RidePayRequestStatus = 'asked' | 'approved' | 'declined' | 'expired' | 'paid' | 'short' | 'cancelled'
+/** What the booker sees about their "someone else pays" request. */
+export interface RidePayRequestInfo {
+  token: string
+  /** booking: approve before matching, charged at the end up to `cap`. after: pay `cap` now (a "PIN at the end" trip). */
+  kind: 'booking' | 'after'
+  payerName: string
+  status: RidePayRequestStatus
+  cap: number
+  paid: number
+  expiresAt: string
+  /** Opens the request in the payer's app. */
+  appLink: string
+  /** A web page (on the API address) that opens the app: for the Share sheet. */
+  webPath: string
+}
+/** GET /v1/rides/pay/:token: what the payer sees. The passenger's name and the route; never the driver's or rider's number. */
+export interface RidePayRequestView {
+  token: string
+  kind: 'booking' | 'after'
+  status: RidePayRequestStatus
+  askedBy: string
+  riderName?: string
+  reference: string
+  rideStatus: RideStatus
+  rideType: RideType
+  rideTypeName: string
+  pricing: RidePricing
+  pickup: RidePlace
+  drop: RidePlace
+  stops: RidePlace[]
+  /** booking: the upfront price (or offer) with stops. after: the trip's total. */
+  estimate: number
+  /** The most that can be taken from the payer. */
+  cap: number
+  paid: number
+  expiresAt: string
+  /** The live trip (share link path), once approved. */
+  sharePath?: string
+  /** Approve (or pay) and decline are possible now. */
+  canDecide: boolean
+  createdAt: string
+}
+/** POST /v1/rides/:id/pay-method: change how to pay while the payer hasn't approved (declined, expired or still waiting). */
+export interface RidePayMethodBody { payMethod: RidePayMethod; pin?: string; payerMsisdn?: string }
+
 export interface RideTypeOption { id: RideType; name: string; description: string; seats: number }
 export interface RideDebt { id: string; rideId: string; rideReference: string; amount: number; reason: string; createdAt: string }
 export interface RideHome {
@@ -4286,6 +4380,12 @@ export interface RideHome {
   tipMax: number
   /** "PIN at the end": minutes to pay after the trip. */
   payAtEndMinutes: number
+  /** "Ask someone to pay": available, minutes the payer has, cap factor. */
+  payerEnabled: boolean
+  payerMinutes: number
+  payerCapFactor: number
+  /** Rides others asked me to pay for (waiting first, then recent). */
+  payRequests: RidePayRequestView[]
   current: Ride | null
   upcoming: Ride[]
   recent: Ride[]
@@ -4328,6 +4428,10 @@ export interface RideRequestBody {
   payMethod: RidePayMethod
   pin?: string
   riderName?: string
+  /** The rider's Lesotho number (booking for someone else). */
+  riderMsisdn?: string
+  /** payMethod 'payer': the EcoCash number of who should pay. */
+  payerMsisdn?: string
   scheduledFor?: string
   clientId: string
 }
@@ -4436,6 +4540,11 @@ export interface AdminRide {
   paymentStatus: RidePaymentStatus
   passengerName: string
   driverName?: string
+  /** Someone else pays: who, the request's status, and what they paid. */
+  payerName?: string
+  payerStatus?: RidePayRequestStatus
+  payerPaid?: number
+  riderName?: string
   pickup: RidePlace
   drop: RidePlace
   distanceKm: number

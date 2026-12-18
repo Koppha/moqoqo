@@ -118,6 +118,47 @@ describe('Marketplace', () => {
     expect((await act(a.id, 'confirm', lerato.token)).status).toBe(409)
   })
 
+  it('delivery by distance: quote from the shop pin, server-side fee, out of range refused, drop-off shown to the seller', async () => {
+    const shopAt = { lat: -29.3142, lng: 27.4833 }
+    // Distance pricing needs the shop's pin, the price per km and how far they deliver.
+    expect((await product({ title: 'Paraffin 5 L', deliveryPricing: 'distance', deliveryFee: 10, deliveryPerKm: 5, deliveryMaxKm: 10 })).status).toBe(400)
+    const p = (await product({ title: 'Paraffin 5 L', price: 60, stock: null, deliveryPricing: 'distance', deliveryFee: 10, deliveryPerKm: 5, deliveryMaxKm: 10, shopAt })).body
+    expect(p).toMatchObject({ deliveryPricing: 'distance', deliveryFee: 10, deliveryPerKm: 5, deliveryMaxKm: 10, shopAt })
+
+    const near = { lat: -29.3142, lng: 27.5142 } // ~3 km east
+    const q = (await t.call('POST', '/v1/market/delivery-quote', { productId: p.id, quantity: 2, dropoff: near }, lerato.token)).body
+    expect(q.distanceKm).toBeGreaterThan(2.5)
+    expect(q.distanceKm).toBeLessThan(3.5)
+    expect(q).toMatchObject({ pricing: 'distance', inRange: true, maxKm: 10 })
+    expect(q.fee).toBe(Math.round((10 + 5 * q.distanceKm) * 100) / 100)
+    expect(q.total).toBe(Math.round((120 + q.fee) * 100) / 100)
+
+    const far = { lat: -29.3142, lng: 27.6833 } // ~19 km
+    expect((await t.call('POST', '/v1/market/delivery-quote', { productId: p.id, quantity: 1, dropoff: far }, lerato.token)).body.inRange).toBe(false)
+    const b0 = await bal(lerato)
+    expect((await buy(p.id, { fulfilment: 'delivery', dropoff: { ...far, name: 'Roma' } })).status).toBe(400)
+    expect((await buy(p.id, { fulfilment: 'delivery', address: 'Ha Abia' })).status).toBe(400) // distance needs a pin
+    expect(await bal(lerato)).toBe(b0)
+
+    // A fee or total sent by the app is ignored: the server works it out from the drop-off.
+    const o = await buy(p.id, { quantity: 2, fulfilment: 'delivery', dropoff: { ...near, name: 'Ha Thetsane' }, address: 'Blue gate', deliveryFee: 0, total: 1 })
+    expect(o.status).toBe(201)
+    expect(o.body).toMatchObject({ deliveryFee: q.fee, total: q.total, distanceKm: q.distanceKm, address: 'Blue gate', dropoff: { ...near, name: 'Ha Thetsane' } })
+    expect(await bal(lerato)).toBe(b0 - Math.round(q.total * 100))
+    const seller = (await t.call('GET', `/v1/market/orders/${o.body.id}`, undefined, cafe.token)).body
+    expect(seller).toMatchObject({ dropoff: { ...near, name: 'Ha Thetsane' }, distanceKm: q.distanceKm, deliveryFee: q.fee })
+  })
+
+  it('fixed delivery fee stays the same wherever it goes; the drop-off is kept for the seller', async () => {
+    const p = (await product({ title: 'Candles', price: 25, stock: null, shopAt: { lat: -29.3142, lng: 27.4833 } })).body
+    expect(p.deliveryPricing).toBe('fixed')
+    const q = (await t.call('POST', '/v1/market/delivery-quote', { productId: p.id, quantity: 1, dropoff: { lat: -29.3142, lng: 27.6833 } }, lerato.token)).body
+    expect(q).toMatchObject({ pricing: 'fixed', fee: 20, total: 45, inRange: true })
+    const o = (await buy(p.id, { fulfilment: 'delivery', dropoff: { lat: -29.3142, lng: 27.6833, name: 'Roma' } })).body
+    expect(o).toMatchObject({ deliveryFee: 20, total: 45, dropoff: { name: 'Roma' } })
+    expect(o.distanceKm).toBeGreaterThan(15)
+  })
+
   it('portal: categories, commission and official shops are settings; products can be removed', async () => {
     const s = (await t.call('GET', '/admin/v1/market-settings', undefined, admin)).body
     const saved = await t.call('PUT', '/admin/v1/market-settings', { ...s, officialMerchantIds: [cafe.user.id] }, admin)

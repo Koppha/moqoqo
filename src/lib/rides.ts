@@ -6,7 +6,10 @@ import { apiUrl } from './server'
 
 /** Rides accent: EcoCash purple (the brand colour), not another app's look. */
 export const RIDES = '#5B2C9F'
-export const ACTIVE_RIDE: Ride['status'][] = ['requested', 'accepted', 'arrived', 'in_trip']
+export const ACTIVE_RIDE: Ride['status'][] = ['awaiting_payer', 'requested', 'accepted', 'arrived', 'in_trip']
+
+/** "+266 5812 3456" for showing a Lesotho number. */
+export const showNumber = (msisdn: string) => (msisdn.startsWith('+266') ? `+266 ${msisdn.slice(4, 8)} ${msisdn.slice(8)}` : msisdn)
 export const RIDE_TYPE_ICON: Record<RideType, 'car' | 'car-sport' | 'bus' | 'woman'> = { express: 'car', comfort: 'car-sport', xl: 'bus', women: 'woman' }
 
 export const newClientId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`

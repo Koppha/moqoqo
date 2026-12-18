@@ -1,5 +1,10 @@
 import type { Queryable } from '../db/index'
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { newId } from '../lib/crypto'
+import { uploadAsset } from './branding'
+import { getSetting, setSetting } from './maintenance'
 
 // A KFC demo restaurant for Food delivery, owned by the demo merchant Ha Abia Cafe (1001) until KFC Lesotho has its
 // own merchant account. KFC is KFC's trademark: ETL must agree its use with KFC before this goes live.
@@ -14,16 +19,40 @@ import { newId } from '../lib/crypto'
 //  - "Bowl'o'Coleslaw modified.jpg", CC BY-SA 2.0
 //  - "Plate of chips at the Chalet Cafe, Cowfold, West Sussex, England.jpg", CC BY-SA 4.0
 //  - "KFC Pick 3 Combo - chicken, fish plank, mashed potatoes & gravy.JPG", CC BY-SA 3.0
-const C = 'https://upload.wikimedia.org/wikipedia/commons/thumb'
-export const KFC_PHOTOS = {
-  chicken: `${C}/3/3e/KFC_-_Pressure-fried_Chicken_-_Howrah_2014-03-23_9718.JPG/960px-KFC_-_Pressure-fried_Chicken_-_Howrah_2014-03-23_9718.JPG`,
-  bucket: `${C}/1/16/Top_of_KFC_Bucket_%2816987782847%29.jpg/960px-Top_of_KFC_Bucket_%2816987782847%29.jpg`,
-  zinger: `${C}/1/11/Zinger_Parmi_Burger_Box%2C_KFC_Karawara%2C_2026_%2801%29.jpg/960px-Zinger_Parmi_Burger_Box%2C_KFC_Karawara%2C_2026_%2801%29.jpg`,
-  popcorn: `${C}/6/6c/KFC_Popcorn_Chicken_%2812956064765%29.jpg/960px-KFC_Popcorn_Chicken_%2812956064765%29.jpg`,
-  mash: `${C}/7/7f/KFC_mashed_potato.jpg/960px-KFC_mashed_potato.jpg`,
-  coleslaw: `${C}/d/de/Bowl%27o%27Coleslaw_modified.jpg/960px-Bowl%27o%27Coleslaw_modified.jpg`,
-  chips: `${C}/9/95/Plate_of_chips_at_the_Chalet_Cafe%2C_Cowfold%2C_West_Sussex%2C_England.jpg/960px-Plate_of_chips_at_the_Chalet_Cafe%2C_Cowfold%2C_West_Sussex%2C_England.jpg`,
-  combo: `${C}/0/0f/KFC_Pick_3_Combo_-_chicken%2C_fish_plank%2C_mashed_potatoes_%26_gravy.JPG/960px-KFC_Pick_3_Combo_-_chicken%2C_fish_plank%2C_mashed_potatoes_%26_gravy.JPG`,
+// 500 px copies are kept in server/assets/food/kfc/<key>.jpg and served as the server's own assets (/v1/assets/<id>):
+// Wikimedia refuses image requests from the app (403 for its user agent), so the app can't load them from there.
+type PhotoKey = 'chicken' | 'bucket' | 'zinger' | 'popcorn' | 'mash' | 'coleslaw' | 'chips' | 'combo'
+export const KFC_PHOTOS: Record<PhotoKey, PhotoKey> = {
+  chicken: 'chicken', bucket: 'bucket', zinger: 'zinger', popcorn: 'popcorn', mash: 'mash', coleslaw: 'coleslaw', chips: 'chips', combo: 'combo',
+}
+
+/** server/assets/food/kfc, from src/services or dist/services. */
+function photosDir(): string | null {
+  let dir = dirname(fileURLToPath(import.meta.url))
+  for (let i = 0; i < 4; i++) {
+    const here = join(dir, 'assets', 'food', 'kfc')
+    if (existsSync(here)) return here
+    dir = dirname(dir)
+  }
+  return null
+}
+
+/** Uploads each photo once (remembered in app_settings 'kfc_photos') and returns key → /v1/assets/<id>. */
+async function photoPaths(q: Queryable): Promise<Partial<Record<PhotoKey, string>>> {
+  const saved = (await getSetting<Partial<Record<PhotoKey, string>>>(q, 'kfc_photos')) ?? {}
+  const dir = photosDir()
+  if (!dir) return saved
+  let changed = false
+  for (const k of Object.keys(KFC_PHOTOS) as PhotoKey[]) {
+    if (saved[k]) continue
+    const file = join(dir, `${k}.jpg`)
+    if (!existsSync(file)) continue
+    const asset = await uploadAsset(q, 'system:demo-kfc', { kind: 'product_photo', contentType: 'image/jpeg', base64: readFileSync(file).toString('base64') })
+    saved[k] = asset.path
+    changed = true
+  }
+  if (changed) await setSetting(q, 'kfc_photos', saved)
+  return saved
 }
 
 export const KFC_DEMO = {
@@ -64,25 +93,37 @@ export const KFC_DEMO = {
 export async function ensureDemoKfc(q: Queryable) {
   const [owner] = await q.query<{ id: string }>(`SELECT id FROM users WHERE msisdn = '+26662888001' AND role = 'merchant'`)
   if (!owner) return
+  const paths = await photoPaths(q)
+  const photo = (key?: PhotoKey) => (key ? paths[key] ?? null : null)
   const [has] = await q.query<{ id: string }>('SELECT id FROM food_restaurants WHERE name = $1 LIMIT 1', [KFC_DEMO.name])
-  if (has) return
+  if (has) {
+    // Earlier versions stored Wikimedia links, which the app can't load: point those at the server's copies.
+    const old = "LIKE 'https://upload.wikimedia.org/%'"
+    await q.query(`UPDATE food_restaurants SET photo = $2 WHERE id = $1 AND photo ${old}`, [has.id, photo(KFC_DEMO.photo)])
+    for (const sec of KFC_DEMO.menu) {
+      for (const i of sec.items as { name: string; photo?: PhotoKey }[]) {
+        if (i.photo) await q.query(`UPDATE food_items SET photo = $3 WHERE restaurant_id = $1 AND name = $2 AND photo ${old}`, [has.id, i.name, photo(i.photo)])
+      }
+    }
+    return
+  }
   const p = KFC_DEMO
   const rid = newId()
   await q.query(
     `INSERT INTO food_restaurants (id, owner_id, name, cuisine, description, photo, address, lat, lng, open_time, close_time, prep_minutes, radius_km, min_order_cents, status, demo, decided_at)
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 8, $13, 'approved', true, now())`,
-    [rid, owner.id, p.name, p.cuisine, p.description, p.photo, p.address, p.lat, p.lng, p.open, p.close, p.prep, p.min * 100],
+    [rid, owner.id, p.name, p.cuisine, p.description, photo(p.photo), p.address, p.lat, p.lng, p.open, p.close, p.prep, p.min * 100],
   )
   let cs = 0
   for (const sec of p.menu) {
     const cid = newId()
     await q.query('INSERT INTO food_categories (id, restaurant_id, name, sort) VALUES ($1, $2, $3, $4)', [cid, rid, sec.section, cs++])
     let is = 0
-    for (const i of sec.items as { name: string; description: string; price: number; photo?: string; extras?: { name: string; price: number }[] }[]) {
+    for (const i of sec.items as { name: string; description: string; price: number; photo?: PhotoKey; extras?: { name: string; price: number }[] }[]) {
       const extras = (i.extras ?? []).map((e) => ({ id: newId(), name: e.name, price: e.price }))
       await q.query(
         'INSERT INTO food_items (id, restaurant_id, category_id, name, description, price_cents, photo, extras, sort) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)',
-        [newId(), rid, cid, i.name, i.description, i.price * 100, i.photo ?? null, JSON.stringify(extras), is++],
+        [newId(), rid, cid, i.name, i.description, i.price * 100, photo(i.photo), JSON.stringify(extras), is++],
       )
     }
   }

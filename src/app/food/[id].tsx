@@ -8,6 +8,7 @@ import { api } from '../../lib/api'
 import { addToCart, cartCount, cartTotal, FOOD, FOOD_SOFT, qtyOf, setQty, useCart } from '../../lib/food'
 import { fmt } from '../../lib/format'
 import { useHere } from '../../lib/places'
+import { photoUri } from '../../lib/server'
 import { km } from '../../lib/rides'
 import { useMoqoqo } from '../../state/useMoqoqo'
 import { colors, radius } from '../../theme'
@@ -59,7 +60,7 @@ export default function Restaurant() {
     ) : undefined}>
       <Header title={r.name} />
       <Card style={{ gap: 6 }}>
-        {r.photo ? <Image source={{ uri: r.photo }} style={s.cover} /> : null}
+        {r.photo ? <Image source={{ uri: photoUri(r.photo) }} style={s.cover} /> : null}
         <Text style={s.body}>{r.description}</Text>
         <Text style={s.small}>{r.address}</Text>
         <Text style={s.meta}>
@@ -77,7 +78,7 @@ export default function Restaurant() {
             return (
               <Card key={i.id} style={[s.item, !i.available && { opacity: 0.5 }]}>
                 <View style={s.itemRow}>
-                  {i.photo ? <Image source={{ uri: i.photo }} style={s.thumb} /> : null}
+                  {i.photo ? <Image source={{ uri: photoUri(i.photo) }} style={s.thumb} /> : null}
                   <View style={{ flex: 1, gap: 2 }}>
                     <Text style={s.itemName}>{i.name}</Text>
                     {i.description ? <Text style={s.small}>{i.description}</Text> : null}

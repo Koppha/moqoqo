@@ -6,7 +6,7 @@ import { readUpload } from '../ecosure/uploads'
 import { notFound } from '../errors'
 import { authAdmin, authUser, parse, zClientId, zId, zPage, zPin } from '../http'
 import {
-  acceptRide, adminAlerts, adminDriverItemFile, adminRejectDriverItem, carPhotoFor, updateDriverItems, adminCancelRide, adminDebts, adminDrivers, adminRefundRide, adminReports, adminRides, arrived, cancelRide, closeAlert,
+  acceptRide, approvePayRequest, askPayerAfter, changePayMethod, declinePayRequest, payRequestFor, payRequestOpen, payRequestPage, adminAlerts, adminDriverItemFile, adminRejectDriverItem, carPhotoFor, updateDriverItems, adminCancelRide, adminDebts, adminDrivers, adminRefundRide, adminReports, adminRides, arrived, cancelRide, closeAlert,
   closeReport, completeTrip, decideDriver, declineRide, driverFile, driverHome, driverOffers, getRideSettings, payDebt, payRide, quoteRide, raiseFare,
   rateRide, registerDriver, reportRide, requestRide, rideFor, rideHome, rideMessages, rideSummary, savePlace, sendRideMessage, setDestination, setOnline,
   setRideSettings, setTrustedContact, settleCommission, sharePage, shareView, sos, startTrip, tipRide, updateLocation, waiveDebt,
@@ -22,7 +22,8 @@ const zHour = z.number().int().min(0).max(23)
 const zMoney = (max: number) => z.number().min(0).max(max)
 const zItems = z.array(z.object({ key: zItemKey(), value: z.string().max(200).optional(), uploadId: zId.optional(), expiresOn: z.string().max(10).optional() })).max(40)
 function zItemKey() { return z.string().trim().regex(/^[a-z0-9_]{2,40}$/) }
-const zText2 = (max: number) => z.object({ en: z.string().trim().min(1).max(max), st: z.string().trim().max(max) })
+const zMsisdn = z.string().trim().min(6).max(20)
+const zText2 =(max: number) => z.object({ en: z.string().trim().min(1).max(max), st: z.string().trim().max(max) })
 
 /** Rides (ride hailing): passengers, drivers (Driver mode in the same mini app), the public share-trip page and the portal. */
 export async function rideRoutes(app: FastifyInstance, ctx: Ctx) {
@@ -41,6 +42,14 @@ export async function rideRoutes(app: FastifyInstance, ctx: Ctx) {
     reply.header('content-type', 'text/html; charset=utf-8').header('cache-control', 'no-store').header('x-robots-tag', 'noindex')
     return reply.send(sharePage(v))
   })
+  // The link in a payer's SMS: no names or amounts, just a button into the app.
+  app.get('/rp/:token', async (req, reply) => {
+    const { token } = parse(z.object({ token: z.string().max(40) }), req.params)
+    const ok = /^[a-f0-9]{24}$/.test(token)
+    const open = ok ? await payRequestOpen(ctx.db, token) : false
+    reply.header('content-type', 'text/html; charset=utf-8').header('cache-control', 'no-store').header('x-robots-tag', 'noindex')
+    return reply.send(payRequestPage(ok ? token : '', open))
+  })
 
   // ---------- passengers ----------
   app.get('/v1/rides', auth, async (req) => rideHome(ctx, req.user))
@@ -52,11 +61,20 @@ export async function rideRoutes(app: FastifyInstance, ctx: Ctx) {
     const b = parse(z.object({
       pickup: zPlace, drop: zPlace, stops: z.array(zPlace).max(5).optional(), rideType: zType, pricing: z.enum(['fixed', 'offer']),
       fare: z.number().positive().optional(), payMethod: z.enum(RIDE_PAY_METHODS), pin: zPin.optional(),
-      riderName: z.string().trim().max(60).optional(), scheduledFor: z.string().max(40).optional(), clientId: zClientId,
+      riderName: z.string().trim().max(60).optional(), riderMsisdn: zMsisdn.optional(), payerMsisdn: zMsisdn.optional(),
+      scheduledFor: z.string().max(40).optional(), clientId: zClientId,
     }), req.body)
     reply.code(201)
     return requestRide(ctx, req.user, b)
   })
+  // "Someone else pays": the person asked opens, approves (PIN) or declines (before /:id).
+  const zToken = z.object({ token: z.string().regex(/^[a-f0-9]{24}$/) })
+  app.get('/v1/rides/pay/:token', auth, async (req) => payRequestFor(ctx, req.user, parse(zToken, req.params).token))
+  app.post('/v1/rides/pay/:token/approve', auth, async (req) => {
+    const { pin } = parse(z.object({ pin: zPin }), req.body)
+    return approvePayRequest(ctx, req.user, parse(zToken, req.params).token, pin)
+  })
+  app.post('/v1/rides/pay/:token/decline', auth, async (req) => declinePayRequest(ctx, req.user, parse(zToken, req.params).token))
   app.get('/v1/rides/places/search', auth, async (req) => {
     const qs = parse(z.object({ q: z.string().max(100).default(''), lat: z.coerce.number().min(-90).max(90).optional(), lng: z.coerce.number().min(-180).max(180).optional() }), req.query)
     return searchPlaces(ctx.db, req.user, qs.q, qs.lat != null && qs.lng != null ? { lat: qs.lat, lng: qs.lng } : null)
@@ -133,6 +151,14 @@ export async function rideRoutes(app: FastifyInstance, ctx: Ctx) {
     const { pin } = parse(z.object({ pin: zPin }), req.body)
     return payRide(ctx, req.user, parse(zIdParam, req.params).id, pin)
   })
+  app.post('/v1/rides/:id/pay-method', auth, async (req) => {
+    const b = parse(z.object({ payMethod: z.enum(RIDE_PAY_METHODS), pin: zPin.optional(), payerMsisdn: zMsisdn.optional() }), req.body)
+    return changePayMethod(ctx, req.user, parse(zIdParam, req.params).id, b)
+  })
+  app.post('/v1/rides/:id/ask-payer', auth, async (req) => {
+    const { payerMsisdn } = parse(z.object({ payerMsisdn: zMsisdn }), req.body)
+    return askPayerAfter(ctx, req.user, parse(zIdParam, req.params).id, payerMsisdn)
+  })
   app.post('/v1/rides/:id/sos', auth, async (req) => {
     const b = parse(z.object({ at: zPoint.optional() }), req.body ?? {})
     return sos(ctx, req.user, parse(zIdParam, req.params).id, b.at)
@@ -201,6 +227,7 @@ export async function rideRoutes(app: FastifyInstance, ctx: Ctx) {
         types: z.array(zType).max(4), expires: z.boolean(), requiredSince: z.string().max(40).optional(),
       })).min(1).max(40),
       newItemGraceDays: z.number().int().min(0).max(90), expiryReminderDays: z.number().int().min(0).max(180),
+      payerEnabled: z.boolean(), payerMinutes: z.number().int().min(1).max(60), payerCapFactor: z.number().min(1).max(3),
     }), req.body)
     const saved = await setRideSettings(ctx.db, b)
     await audit(ctx.db, req.admin, 'rides.settings', 'rides',
@@ -208,7 +235,8 @@ export async function rideRoutes(app: FastifyInstance, ctx: Ctx) {
       + `types ${b.types.filter((t) => t.enabled).map((t) => `${t.id} ${t.base}+${t.perKm}/km+${t.perMinute}/min min ${t.minFare}`).join(', ')} · `
       + `busy ${b.busyEnabled ? `on (cap ×${b.busyMaxMultiplier}, ${b.busyRules.length} rules)` : 'off'} · offer fare ${b.offerFareEnabled ? 'on' : 'off'} · `
       + `cancel ${b.cancelGraceMinutes} min/M${b.cancelFee} · waiting ${b.waitingGraceMinutes} min/M${b.waitingPerMinute} · stop M${b.stopFee} · `
-      + `driver debt limit M${b.driverDebtLimit} · ${b.places.length} places · driver items ${b.driverItems.map((d) => `${d.key}${d.required ? '*' : ''}${d.types.length ? `[${d.types.join('/')}]` : ''}`).join(', ')} (grace ${b.newItemGraceDays} d, remind ${b.expiryReminderDays} d) · place search ${b.geocodeEnabled ? `on (${b.geocodeProvider}, ${b.geocodeUrl})` : 'off'}`)
+      + `driver debt limit M${b.driverDebtLimit} · ${b.places.length} places · driver items ${b.driverItems.map((d) => `${d.key}${d.required ? '*' : ''}${d.types.length ? `[${d.types.join('/')}]` : ''}`).join(', ')} (grace ${b.newItemGraceDays} d, remind ${b.expiryReminderDays} d) · place search ${b.geocodeEnabled ? `on (${b.geocodeProvider}, ${b.geocodeUrl})` : 'off'}`
+      + ` · someone else pays ${b.payerEnabled ? `on (${b.payerMinutes} min to approve, cap ×${b.payerCapFactor})` : 'off'}`)
     return saved
   })
   app.get('/admin/v1/rides/drivers', admin, async (req) => {
@@ -250,7 +278,7 @@ export async function rideRoutes(app: FastifyInstance, ctx: Ctx) {
   })
   app.get('/admin/v1/rides/trips', admin, async (req) => {
     const q = parse(z.object({
-      status: z.enum(['live', 'scheduled', 'requested', 'accepted', 'arrived', 'in_trip', 'completed', 'cancelled', 'expired', '']).optional(),
+      status: z.enum(['live', 'awaiting_payer', 'scheduled', 'requested', 'accepted', 'arrived', 'in_trip', 'completed', 'cancelled', 'expired', '']).optional(),
       page: zPage, pageSize: z.coerce.number().int().min(1).max(100).default(25),
     }), req.query)
     return adminRides(ctx.db, q.status || null, q.page, q.pageSize)

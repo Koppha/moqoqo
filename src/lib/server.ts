@@ -34,6 +34,8 @@ export const serverReady: Promise<void> = CAN_CHANGE_SERVER
   : Promise.resolve()
 
 export const apiUrl = () => current
+/** A picture's URL: the server's own uploads ("/v1/assets/…") get the server address; full https links stay as they are. */
+export const photoUri = (photo: string) => (photo.startsWith('/') ? current + photo : photo)
 export const isDefaultServer = () => current === API_URL
 
 /** "192.168.1.5:4100" or "http://192.168.1.5:4100/" → "http://192.168.1.5:4100"; null if not an address. */

@@ -170,6 +170,7 @@ function Navigator({ signedIn, onboarded, mode }: { signedIn: boolean; onboarded
           <Stack.Screen name="rides/[id]" />
           <Stack.Screen name="rides/driver" />
           <Stack.Screen name="rides/register" />
+          <Stack.Screen name="rides/pay/[token]" />
           <Stack.Screen name="food/index" />
           <Stack.Screen name="food/[id]" />
           <Stack.Screen name="food/checkout" />

@@ -88,7 +88,7 @@ export default function ScanTickets() {
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TextInput style={s.input} value={typed} onChangeText={(v) => setTyped(v.toUpperCase())} autoCapitalize="characters" autoCorrect={false}
                 placeholder="TK-XXXXXXXX" placeholderTextColor={colors.muted} accessibilityLabel={k.typeCode} onSubmitEditing={() => check(typed)} maxLength={20} />
-              <Button label={k.check} onPress={() => check(typed)} disabled={busy || ticketCode(typed).length < 4} style={{ marginTop: 0, backgroundColor: TICKETS }} />
+              <Button label={k.check} onPress={() => check(typed)} disabled={busy || ticketCode(typed).length < 4} inline style={{ backgroundColor: TICKETS }} />
             </View>
             {busy && <ActivityIndicator color={TICKETS} style={{ marginTop: 16 }} />}
           </>

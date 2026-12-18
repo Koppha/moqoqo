@@ -1,6 +1,6 @@
 import { LinearGradient } from 'expo-linear-gradient'
 import { useEffect, useState } from 'react'
-import { AppState, Modal, StyleSheet, Text, View } from 'react-native'
+import { ActivityIndicator, AppState, Image, Modal, StyleSheet, Text, View } from 'react-native'
 import { useT } from '../i18n'
 import { INSECURE_RELEASE } from '../lib/server'
 import { colors, gradients } from '../theme'
@@ -21,7 +21,9 @@ export function PrivacyCover() {
   return (
     <View style={StyleSheet.absoluteFill} pointerEvents="none" accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       <LinearGradient colors={gradients.hero} style={[StyleSheet.absoluteFill, s.center]}>
-        <Icon name="shield-checkmark" size={56} color="#fff" />
+        {/* The EcoCash logo and a loader, like the splash: it also shows while a picker, camera or share sheet is open. */}
+        <View style={s.card}><Image source={require('../../assets/ecocash-logo.webp')} style={s.logo} resizeMode="contain" /></View>
+        <ActivityIndicator color="#fff" size="large" style={{ marginTop: 28 }} />
       </LinearGradient>
     </View>
   )
@@ -44,6 +46,8 @@ export function InsecureReleaseGate() {
 
 const s = StyleSheet.create({
   center: { alignItems: 'center', justifyContent: 'center' },
+  card: { width: 196, height: 150, borderRadius: 34, backgroundColor: '#FFFFFF', alignItems: 'center', justifyContent: 'center' },
+  logo: { width: 157, height: 108 },
   title: { fontSize: 20, fontWeight: '800', color: colors.text, marginTop: 16, textAlign: 'center' },
   body: { fontSize: 15, color: colors.muted, marginTop: 8, textAlign: 'center' },
 })

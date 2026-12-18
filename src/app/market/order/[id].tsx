@@ -1,12 +1,13 @@
 import { useFocusEffect, useLocalSearchParams } from 'expo-router'
 import { useCallback, useState } from 'react'
-import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native'
+import { ActivityIndicator, Linking, StyleSheet, Text, TextInput, View } from 'react-native'
 import type { MarketOrder } from '../../../../shared/api'
 import { MARKET, OrderStatus, ProductPhoto } from '../../../components/Market'
 import { Button, Card, Header, Screen } from '../../../components/ui'
 import { useT } from '../../../i18n'
 import { api } from '../../../lib/api'
 import { fmt } from '../../../lib/format'
+import { directionsUrl } from '../../../lib/rides'
 import { useMoqoqo } from '../../../state/useMoqoqo'
 import { colors, radius } from '../../../theme'
 
@@ -62,12 +63,23 @@ export default function Order() {
         <Row label={m.total} value={fmt(o.total)} bold />
         {!buyer && <Text style={s.muted}>{m.payout(fmt(o.payout), fmt(o.commission))}</Text>}
         {o.escrow && open ? <Text style={s.muted}>{m.held2}</Text> : null}
-        {o.fulfilment === 'delivery' && o.address ? <Text style={s.body}>{m.deliverTo(o.address)}</Text> : null}
         {o.note ? <Text style={s.body}>{m.buyerNote(o.note)}</Text> : null}
         {o.releaseAt && o.escrow ? <Text style={s.muted}>{m.releaseOn(new Date(o.releaseAt).toLocaleDateString())}</Text> : null}
         {o.disputeReason ? <Text style={s.body}>{m.dispute}: {o.disputeReason}</Text> : null}
         {o.resolution ? <Text style={s.body}>{o.resolution}</Text> : null}
       </Card>
+
+      {o.fulfilment === 'delivery' && (o.dropoff || o.address) ? (
+        <Card style={{ gap: 6 }}>
+          <Text style={s.label}>{m.dropoff}</Text>
+          {o.dropoff ? <Text style={s.body}>{o.dropoff.name || m.dropPinned}</Text> : null}
+          {o.address ? <Text style={s.body}>{o.address}</Text> : null}
+          <Text style={s.muted}>{m.deliveryCharged(fmt(o.deliveryFee), o.distanceKm != null ? o.distanceKm.toFixed(1) : null)}</Text>
+          {o.dropoff ? (
+            <Button label={m.openMaps} icon="navigate" variant="ghost" onPress={() => Linking.openURL(directionsUrl(o.dropoff!))} style={{ marginTop: 4 }} />
+          ) : null}
+        </Card>
+      ) : null}
 
       {buyer && o.pickupCode ? (
         <Card style={{ alignItems: 'center', gap: 4 }}>
